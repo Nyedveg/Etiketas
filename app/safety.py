@@ -25,6 +25,7 @@ SIGNAL_WORDS = {
     "FR": ("Danger", "Attention"), "NL": ("Gevaar", "Waarschuwing"), "HR": ("Opasnost", "Upozorenje"), "DA": ("Fare", "Advarsel"),
     "FI": ("Vaara", "Varoitus"), "SV": ("Fara", "Varning"), "GA": ("Contúirt", "Aire"), "MT": ("Periklu", "Attenzjoni"),
     "UK": ("Небезпечно", "Обережно"), "MK": ("Опасност", "Предупредување"), "AZ": ("Təhlükə", "Diqqət"),
+    "HY": ("Վտանգ", "Զգուշացում"),
 }
 _SIGNAL_WORDS_UPPER = {w.upper() for pair in SIGNAL_WORDS.values() for w in pair}
 

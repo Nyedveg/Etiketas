@@ -59,6 +59,15 @@
     [/^No dimensions for (.+)$/, 'No dimensions for {0}'],
     [/^Could not read (.+) or (.+)$/, 'Could not read {0} or {1}'],
     [/^There is no mockup picture for (.+) yet\.$/, 'There is no mockup picture for {0} yet.'],
+    [/^(.+) is already on the SKU list$/, '{0} is already on the SKU list'],
+    [/^(.+) is already on (.+)$/, '{0} is already on {1}'],
+    [/^(.+) isn't one of the Packaging choices yet\. Add it to the column's choices in SharePoint first\.$/, "{0} isn't one of the Packaging choices yet. Add it to the column's choices in SharePoint first."],
+    [/^SharePoint can't be reached: (.+)$/, "SharePoint can't be reached: {0}"],
+    [/^SharePoint refused this for your account: (.+)$/, 'SharePoint refused this for your account: {0}'],
+    [/^(.+) has no column called (.+)$/, '{0} has no column called {1}'],
+    [/^There is no (.+) in the labels folder$/, 'There is no {0} in the labels folder'],
+    [/^Nothing was saved, because the lists changed after this page read them: (.+)\. Their changes are shown now; make yours again\.$/, 'Nothing was saved, because the lists changed after this page read them: {0}. Their changes are shown now; make yours again.'],
+    [/^(\d+) of (\d+) changes were saved, then: (.+) The lists are shown as they are now\.$/, '{0} of {1} changes were saved, then: {2} The lists are shown as they are now.'],
   ];
   window.txs = message => {
     if (!message || lang === 'en') return message;

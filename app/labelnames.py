@@ -1,7 +1,10 @@
 """Label filename conventions, shared by the app (etiketas.py) and the folder
 organizer (organizer.py) so the two can never disagree about what a name means:
 
-    ProductName[_NEW]_Packaging_LANG1[_LANG2..]_WxH_YYYY_MM[_deze][+2mm_bleeds].ext
+    ProductName[_NEW]_Packaging_LANG1[_LANG2..]_WxH_YYYY_MM[_box][+2mm_bleeds].ext
+
+A box label says _box. Files made before December 2026 said _deze (Lithuanian "dėžė"), and the old
+labels library still does, so that is read as a box too.
 
 Older files differ in small ways (language before the pack size, no pack size
 at all, "0,25kg", "2025 11"). Those are understood too, but only with a
@@ -17,6 +20,7 @@ RE_DIMS     = re.compile(r'^\d+x\d+$', re.I)
 RE_YEAR     = re.compile(r'^(19|20)\d{2}$')
 RE_MON      = re.compile(r'^(0[1-9]|1[0-2])$')
 RE_BLEED    = re.compile(r'\+2mm', re.I)
+BOX_WORDS   = ("box", "deze")
 RE_SPACED_DATE = re.compile(r'(?<=_)((?:19|20)\d{2}) (0[1-9]|1[0-2])(?=_|$)')   # "2025 11" for "2025_11"
 
 # Labels use ISO 639-1 codes. These are how they used to be written, which can still turn up: an old
@@ -145,11 +149,15 @@ def parse_stem(stem: str, cat: Catalogue = None):
     if idx < len(parts) and RE_DIMS.match(parts[idx]):
         dims = parts[idx]; idx += 1
     date, idx = take_date(parts, idx)
-    deze = idx < len(parts) and parts[idx].lower() == 'deze'
+    deze = idx < len(parts) and parts[idx].lower() in BOX_WORDS
     product = ' '.join(prod)
     prod_cfg = cat.product(product) if cat else None
     return {"product": prod_cfg["name"] if prod_cfg else product, "packaging": packaging,
             "languages": langs, "dimensions": dims, "date": date, "deze": deze}
+
+def is_box(stem: str) -> bool:
+    """Whether a file name is a box label's: one of BOX_WORDS on its own between underscores, + or spaces."""
+    return any(word in BOX_WORDS for word in re.split(r'[_+\s]+', stem.lower()))
 
 def label_kind(extension: str, stem: str):
     """What a file is to the app: 'print' (a +2mm-bleed PDF), 'indd', 'idml', or None (ignored)."""
@@ -172,7 +180,7 @@ def label_entry(rel_path: str, filename: str, cat: Catalogue = None) -> dict:
         "languages":  info.get("languages"),
         "dimensions": info.get("dimensions"),
         "date":       info.get("date"),
-        "deze":       'deze' in low,
+        "deze":       is_box(p.stem),
         "print_file": '2mm' in low,
         "sorted":     bool(info),
         "wip":        'WIP' in p.stem,

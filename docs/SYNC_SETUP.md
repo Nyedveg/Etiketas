@@ -58,30 +58,36 @@ the person's own home folder (for example `~\OneDrive - Nando, UAB\...`), not
 a path with your own username in it. Leaving a field blank goes back to the
 shared folder.
 
-### The shipping data
+### The shipping data and SKUs
 
-The **Shipment** page reads `shipping_profiles.json` from this folder, next to the
-file map, so everyone sees the same figures. It holds a profile per product with its
-packs, and lists of pallets, containers and boxes that the packs pick from, which hold
-the weights. It is edited in **Settings → Shipping**, and a product's profile also shows on
-its **Information** page. Order lines and prices on the Shipment page are not shared: they
-stay in each person's browser.
+The shipping data and the SKUs are kept in SharePoint lists, not in this folder. `sharepoint.json`,
+next to the file map, says which site and which lists, by each list's id, so renaming a list in
+SharePoint doesn't lose it. This repository is public, so that file is never committed.
 
-`technical_data.json`, beside it, holds a data sheet per TDS document. A new label takes its
-shelf life and storage temperatures from the product's data sheet, in the label's language,
-whatever the translation file says; **New Label** shows them before anything is created. A
-product with no data sheet keeps its translation's text.
+When Etiketas opens it asks each person to sign in with their Microsoft work account, once per PC;
+the sign-in is kept, encrypted for that Windows user, until Microsoft lets it run out. The lists are
+read and saved as that person, so their own rights on the lists decide what they can see and change.
+Without signing in, or without a connection, the app shows the copy it last read on that PC and
+nothing can be saved.
 
-A SKU on a label or packing list is typed by the person making it, never filled in
-for them. The field opens with the product's SKU code, set per shipping product in
-**Editor → Shipping**, and the pack's code (`P0401M5-`); the market and brand are typed after it.
-The app keeps no list of SKUs: `sku_rules.json` and `sku_list.json`, left here by older copies,
-are no longer read.
+- **Shipping Products** and **Shipping Packs**: a profile per shipping product, and its packs, which
+  pick a pallet, container and box from **Shipping Packaging**, where the weights are.
+  **Shipping Tables** holds the reference tables and **Shipping Settings** the truck limits. They are
+  edited in **Editor → Shipping**, and a product's profile also shows on its **Information** page.
+  Order lines on the Shipment page are not shared: they stay in each person's browser.
+- **Data Sheets**: one per TDS document. A new label takes its shelf life and storage temperatures
+  from the product's data sheet, in the label's language, whatever the translation file says;
+  **New Label** shows them before anything is created. A product with no data sheet keeps its
+  translation's text.
+- **Safety Data**: each label product's CLP pictograms, signal word, H codes, UFI and UN code, read
+  from its SDS and edited in **Editor → Safety**.
+- **SKU Master** and the six SKU code lists: found and made on the **SKU** page, their rules edited in
+  **Editor → SKU**. A SKU on a label or packing list is still typed by the person making it, never
+  filled in for them: the field opens with the product's SKU code and the pack's code (`P0401M5-`).
 
-This data is the company's and only ever lives in this folder. This repository is public, so
-never commit it: `app/default_shipping.json` is deliberately just the empty shape, and if the
-files aren't here, as on a machine still syncing, the page says so and nothing is written until
-someone saves. Back them up like any other shared document, because the app can't recreate them.
+Saving writes only what changed. If someone else changed the same item after the page read it,
+nothing is saved and the page shows their version, so no one's work is overwritten. Removed items
+go to the site's recycle bin.
 
 ### Language codes in file names
 
@@ -146,7 +152,7 @@ folder and the Desktop shortcut after asking you to confirm. It does **not** tou
 - your labels or the shared OneDrive folder, and the `Documents\Etiketas` link to it
   (the junction is left in place -- deleting a junction in File Explorer is safe too, it
   only removes the link, never the folder it points to);
-- the Python packages (Pillow, PyMuPDF, numpy) -- other tools may use them.
+- the Python packages (Pillow, PyMuPDF, numpy, msal) -- other tools may use them.
 
 Add `-Yes` to either command to skip the confirmation questions.
 
@@ -175,12 +181,11 @@ Hover over the dot for the resolved folder path and link target.
   label, deleting a file, changing settings), whichever change OneDrive
   finishes uploading *last* wins for the shared metadata files
   (`labels_map.json`, `app_config.json`, `colors_config.json`,
-  `creation_history.json`, `shipping_profiles.json`, `technical_data.json` — each is
-  rewritten in full on every save, not merged). The actual label files
-  themselves aren't affected by this — only the app's own bookkeeping about them.
-  Clicking **Rescan** in the app rebuilds the file map from what's
-  actually on disk, so it self-heals if this ever happens. Shipping data
-  can't be rebuilt that way, so two people shouldn't edit it at once.
+  `creation_history.json` — each is rewritten in full on every save, not merged).
+  The actual label files themselves aren't affected by this — only the app's own
+  bookkeeping about them. Clicking **Rescan** in the app rebuilds the file map from
+  what's actually on disk, so it self-heals if this ever happens. The shipping data
+  and SKUs are in SharePoint lists, saved item by item, so this doesn't apply to them.
 - **Files On-Demand**: if a colleague's OneDrive frees up space by
   making files cloud-only, the app may hit a placeholder file that
   needs to download before it can be read. Right-click the synced

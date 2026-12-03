@@ -15,6 +15,9 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 import organizer
 import packing_list
 import safety
+import sharepoint
+import shippinglists
+import skulists
 import stories
 import wordfile
 from labelnames import Catalogue, LANG_ALIASES, label_entry, label_kind, norm_name, pack_base, parse_pack, take_date
@@ -42,13 +45,14 @@ CFG_FILE     = LABELS_DIR / "app_config.json"
 COLORS_FILE  = LABELS_DIR / "colors_config.json"
 ICON_ASSIGN_FILE = LABELS_DIR / "icon_assignments.json"
 HISTORY_FILE = LABELS_DIR / "creation_history.json"
-SHIPPING_FILE = LABELS_DIR / "shipping_profiles.json"
-TECHNICAL_FILE = LABELS_DIR / "technical_data.json"
-SAFETY_FILE  = LABELS_DIR / "safety_data.json"
+# The SharePoint site, app registration, SKU lists and shipping lists: the company's, so never in the public repo.
+SHAREPOINT_FILE = LABELS_DIR / "sharepoint.json"
 DEFAULT_CFG_FILE = APP_DIR / "default_config.json"
-DEFAULT_SHIPPING_FILE = APP_DIR / "default_shipping.json"
 # One PC's own settings: outside the labels folder, which OneDrive shares, and outside the install, which an update replaces.
 LOCAL_FILE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Etiketas" / "settings.json"
+# The SKU and shipping lists as last read, to show when SharePoint can't be reached.
+SKU_CACHE_FILE = LOCAL_FILE.parent / "sku_lists.json"
+SHIPPING_CACHE_FILE = LOCAL_FILE.parent / "shipping_lists.json"
 PORT       = 7842
 
 
@@ -172,35 +176,62 @@ def get_icon_assignments(products: list) -> dict:
         save_json(ICON_ASSIGN_FILE, assignments)
     return assignments
 
-def load_shipping():
-    """The shipping data, next to the file map and shared the same way. It is the company's, so it is
-    only ever in that folder: the bundled file is just its empty shape. If the folder has none, nothing
-    is written until someone saves. On a machine still syncing, an empty file would compete with the real one."""
-    data = load_json(SHIPPING_FILE)
-    if data is None:
-        if SHIPPING_FILE.exists():
-            return None
-        data = load_json(DEFAULT_SHIPPING_FILE)
-    # The data sheets are kept apart, in technical_data.json, and joined here. Without that file,
-    # as while it syncs, an older shipping_profiles.json still carries its own copy of them.
-    technical = load_json(TECHNICAL_FILE)
-    if technical is None:
-        return None if TECHNICAL_FILE.exists() else data
-    # Safety data has its own file and its own Editor tab; the calculator only reads it, for UN codes.
-    return {**data, "tds": technical.get("sheets", []), "tdsReadOn": technical.get("readOn"), "safety": load_safety().get("products", {})}
+# The shipping data (shipping products and packs, packaging, reference tables, truck limits, data sheets, safety
+# data) is in SharePoint lists: see shippinglists.py. Creating a label reads it twice in a moment, for the data
+# sheet and for the safety data, so one read serves for a few seconds; a save starts afresh.
+_shipping_read = {"at": 0.0, "data": None}
 
-def load_safety():
-    return load_json(SAFETY_FILE, {}) or {}
+def load_shipping(fresh=False):
+    """The shipping data as the page has it. Raises SharePointError when it can't be read at all."""
+    if not fresh and _shipping_read["data"] and time.time() - _shipping_read["at"] < 10:
+        return _shipping_read["data"]
+    settings = sharepoint_settings()
+    problem = shippinglists.settings_problem(settings)
+    if problem:
+        raise sharepoint.SharePointError(problem)
+    data = {**shippinglists.read(settings, SHIPPING_CACHE_FILE),
+            "_lists": {name: v.get("name") or name for name, v in settings["shippingLists"].items()}}
+    _shipping_read.update(at=time.time(), data=data)
+    return data
+
+def shipping_or_none():
+    """The shipping data, or None if it can't be read: what reads it on the way to something else does without."""
+    try:
+        return load_shipping()
+    except (sharepoint.SharePointError, ImportError):
+        return None
 
 def save_shipping(data):
-    """Splits what load_shipping joined. The data sheets go first, so shipping_profiles.json only gives
-    up its older copy of them once they are safe. Their file isn't rewritten unless they changed, and
-    isn't created empty: on a machine still syncing, that would compete with the real one."""
-    sheets = data.get("tds")
-    technical = {"readOn": data.get("tdsReadOn"), "sheets": sheets}
-    if sheets is not None and (sheets or TECHNICAL_FILE.exists()) and load_json(TECHNICAL_FILE) != technical:
-        save_json(TECHNICAL_FILE, technical)
-    save_json(SHIPPING_FILE, {k: v for k, v in data.items() if k not in ("tds", "tdsReadOn", "safety")})
+    _shipping_read["data"] = None
+    shippinglists.save(sharepoint_settings(), data)
+
+def save_safety(products, base):
+    _shipping_read["data"] = None
+    shippinglists.save_safety(sharepoint_settings(), products, base)
+
+# ── SharePoint ─────────────────────────────────────────────────────────────────
+# SKUs live in SharePoint lists, which sharepoint.json in the labels folder names. Without that file
+# the app works as before and simply doesn't offer SKUs.
+def sharepoint_settings():
+    settings = load_json(SHAREPOINT_FILE)
+    if not settings:
+        raise sharepoint.SharePointError(f"There is no {SHAREPOINT_FILE.name} in the labels folder")
+    problem = skulists.settings_problem(settings)
+    if problem:
+        raise sharepoint.SharePointError(problem)
+    return settings
+
+def sharepoint_status():
+    if not SHAREPOINT_FILE.exists():
+        return {"configured": False}
+    try:
+        settings = sharepoint_settings()
+        signed = sharepoint.session(settings).status()
+    except ImportError:
+        return {"configured": False, "error": "Signing in needs the msal package. Run the installer again to add it."}
+    except sharepoint.SharePointError as e:
+        return {"configured": False, "error": str(e)}
+    return {"configured": True, **signed, "names": skulists.names(settings)}
 
 def _onedrive_running():
     """Whether OneDrive.exe is running, read from Windows' list of processes. That takes a few milliseconds;
@@ -985,7 +1016,7 @@ def list_translations(translations_dir: Path = None):
 # A number of months, in every language with a translation file. Any other text is left as it is:
 # PERIPLUS_LEAF_LT says "4 metai", and putting 36 in front of that would say 36 years.
 _MONTHS = re.compile(r"(\d+)\s+((?:de\s+)?(?:months?|monate?|mois|meses|mesi|maand(?:en)?|měsíc\w*|mesiac\w*|mesec\w*|miesi\w*|mjesec\w*"
-                     r"|mėn\w*|mēne\w*|kuud?|hónap\w*|luni|ay|месе\w*|місяц\w*|μήν\w*)(?!\w))", re.I)
+                     r"|mėn\w*|mēne\w*|kuud?|hónap\w*|luni|ay|месе\w*|місяц\w*|μήν\w*|ամիս\w*)(?!\w))", re.I)
 # Two temperatures, however the language joins them: "+5 – +30 °C", "+5 °C a +30 °C", "+5 bis +30 °C".
 _TEMPERATURES = re.compile(r"\+\d+((?:\s*°\s*C)?\s+\S+\s+)\+\d+(?=\s*°\s*C)")
 
@@ -1038,7 +1069,7 @@ def storage_text(text, sheet, code):
 def data_sheet_for_label(product, prod_cfg):
     """The data sheet that gives a label product its shelf life: its own, else that of the shipping
     product it shares (TerraFol has Periterra's). None if there is none, or its sheets disagree."""
-    shipping = load_shipping() or {}
+    shipping = shipping_or_none() or {}
     sheets = shipping.get("tds") or []
     found = [t for t in sheets if product in (t.get("labels") or [])]
     if not found:
@@ -1123,7 +1154,7 @@ def create_label(product, languages, packaging_size, config, label_template_path
     # Pre-load translation data for each slot (None = skip)
     translations = [load_json(lf) if lf else None for lf in (lang_files or [])]
     apply_data_sheet(product, prod_cfg, lang_files or [], translations)
-    safety_record = load_safety().get("products", {}).get(product)
+    safety_record = (shipping_or_none() or {}).get("safety", {}).get(product)
 
     def make_file(tmpl, dest_dir, dest_name, is_label):
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -1152,7 +1183,7 @@ def create_label(product, languages, packaging_size, config, label_template_path
                           packaging=packaging_size, dims=dims))
     if not skip_box:
         specs.append(dict(type="box_label", tmpl=box_tmpl, score=box_score, is_label=False,
-                          name=f"{product}_{box_mult}_{lang_str}_180x180_{date_str}_deze_WIP{ext_of(box_tmpl)}",
+                          name=f"{product}_{box_mult}_{lang_str}_180x180_{date_str}_box_WIP{ext_of(box_tmpl)}",
                           dir=LABELS_DIR / category / product / lang_folder / "Box",
                           packaging=box_mult, dims="180x180"))
 
@@ -1959,18 +1990,37 @@ class Handler(BaseHTTPRequestHandler):
         "/api/product_mockup":  "api_product_mockup",
         "/api/file_info":       "api_file_info",
         "/api/shipping":        "api_shipping",
+        "/api/sharepoint":      "api_sharepoint",
+        "/api/skus":            "api_skus",
         "/api/update/check":    "api_update_check",
         "/api/update/progress": "api_update_progress",
     }
+
+    def api_sharepoint(self):
+        self.send_json(sharepoint_status())
+
+    def api_skus(self):
+        """The SKU lists, or why they can't be read. signIn says signing in would fix it."""
+        try:
+            settings = sharepoint_settings()
+            self.send_json(skulists.read(settings, SKU_CACHE_FILE))
+        except ImportError:
+            self.send_json({"error": "Signing in needs the msal package. Run the installer again to add it."})
+        except sharepoint.SharePointError as e:
+            self.send_json({"error": str(e), "signIn": isinstance(e, sharepoint.NotSignedIn)})
 
     def api_config(self):
         cfg = load_config()
         self.send_json({**cfg, "rules": config_rules(cfg)})
 
     def api_shipping(self):
-        with _WRITE_LOCK:     # the first read also writes the seed file
-            data = load_shipping()
-        self.send_json(data if data is not None else {"error": f"Could not read {SHIPPING_FILE.name} or {TECHNICAL_FILE.name}"})
+        """The shipping data, or why it can't be read. signIn says signing in would fix it."""
+        try:
+            self.send_json(load_shipping(fresh=True))
+        except ImportError:
+            self.send_json({"error": "Signing in needs the msal package. Run the installer again to add it."})
+        except sharepoint.SharePointError as e:
+            self.send_json({"error": str(e), "signIn": isinstance(e, sharepoint.NotSignedIn)})
 
     def api_update_check(self):
         self.send_json(check_for_update(force=self._arg("force") == "1"))
@@ -2111,8 +2161,13 @@ class Handler(BaseHTTPRequestHandler):
         handler = self.POST_ROUTES.get(path)
         if handler is None:
             return self.send_404()
+        if path in self.SHAREPOINT_ROUTES:      # nothing on disk to guard, and a slow network mustn't hold up saving files
+            return getattr(self, handler)(body)
         with _WRITE_LOCK:
             getattr(self, handler)(body)
+
+    SHAREPOINT_ROUTES = {"/api/sharepoint/sign_in", "/api/sharepoint/sign_out", "/api/skus/add", "/api/skus/save",
+                         "/api/shipping/save", "/api/safety/save"}
 
     POST_ROUTES = {
         "/api/config/save":          "api_config_save",
@@ -2121,6 +2176,10 @@ class Handler(BaseHTTPRequestHandler):
         "/api/shipping/save":        "api_shipping_save",
         "/api/shipping/packing_list":"api_packing_list",
         "/api/safety/save":          "api_safety_save",
+        "/api/sharepoint/sign_in":   "api_sharepoint_sign_in",
+        "/api/sharepoint/sign_out":  "api_sharepoint_sign_out",
+        "/api/skus/add":             "api_skus_add",
+        "/api/skus/save":            "api_skus_save",
         "/api/update/install":       "api_update_install",
         "/api/find_template":        "api_find_template",
         "/api/create":               "api_create",
@@ -2142,17 +2201,56 @@ class Handler(BaseHTTPRequestHandler):
     def api_icon_assignments_save(self, body):
         save_json(ICON_ASSIGN_FILE, body)
 
-    @_ok_json
+    def _saved_shipping(self, save):
+        """Runs a save, then answers with the shipping data as it now is, whether or not the save went through:
+        a save that stopped part way has still changed the lists, and the page carries on from what they hold."""
+        try:
+            save()
+            out = {"ok": True}
+        except (ValueError, ImportError, sharepoint.SharePointError) as e:
+            out = {"ok": False, "error": str(e)}
+        try:
+            out["data"] = load_shipping(fresh=True)
+        except (ImportError, sharepoint.SharePointError):
+            pass
+        self.send_json(out)
+
     def api_shipping_save(self, body):
-        if not all(isinstance(body.get(k), list) for k in ("products", "pallets", "containers", "boxes", "tables")):
-            raise ValueError("Shipping data must have products, pallets, containers, boxes and tables")
-        save_shipping(body)
+        def save():
+            if not all(isinstance(body.get(k), list) for k in ("products", "pallets", "containers", "boxes", "tables")):
+                raise ValueError("Shipping data must have products, pallets, containers, boxes and tables")
+            save_shipping(body)
+        self._saved_shipping(save)
+
+    def api_safety_save(self, body):
+        def save():
+            if not isinstance(body.get("products"), dict):
+                raise ValueError("Safety data must have products")
+            save_safety(body["products"], body.get("base"))
+        self._saved_shipping(save)
 
     @_ok_json
-    def api_safety_save(self, body):
-        if not isinstance(body.get("products"), dict):
-            raise ValueError("Safety data must have products")
-        save_json(SAFETY_FILE, {"products": body["products"]})
+    def api_sharepoint_sign_in(self, body):
+        sharepoint.session(sharepoint_settings()).sign_in()
+
+    @_ok_json
+    def api_sharepoint_sign_out(self, body):
+        sharepoint.session(sharepoint_settings()).sign_out()
+        SKU_CACHE_FILE.unlink(missing_ok=True)      # what this account could read goes with it
+        SHIPPING_CACHE_FILE.unlink(missing_ok=True)
+        _shipping_read["data"] = None
+
+    @_ok_json
+    def api_skus_add(self, body):
+        settings = sharepoint_settings()
+        return {"sku": skulists.add_sku(settings, body.get("code"), (body.get("name") or "").strip(), body.get("packaging"))}
+
+    @_ok_json
+    def api_skus_save(self, body):
+        if not isinstance(body.get("changes"), list):
+            raise ValueError("Nothing to save")
+        settings = sharepoint_settings()
+        return {"rows": skulists.save(settings, body["changes"])}
 
     def api_packing_list(self, body):
         """The packing list the page laid out, as a Word document sent as a download."""
