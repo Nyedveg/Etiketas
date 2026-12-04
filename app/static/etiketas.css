@@ -286,3 +286,16 @@
 .sku-locked{display:inline-flex;align-items:center;height:28px;font-size:var(--fs-sm);color:var(--text);cursor:help}
 .sku-version .sku-locked{flex:0 0 56px}
 .sku-rows .ship-remove:disabled{opacity:.35;cursor:default}
+
+/* Label libraries and publication */
+.lib-notices{display:flex;flex-direction:column;gap:var(--space-2);margin-bottom:var(--space-3)}
+.lib-notices .alert{flex-direction:column}
+.lib-sync{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.lib-list{display:flex;flex-direction:column;gap:var(--space-3)}
+.lib-row{display:flex;flex-direction:column;gap:4px}
+.lib-name{display:flex;align-items:baseline;gap:var(--space-2);flex-wrap:wrap}
+.lib-where{display:flex;align-items:center;gap:var(--space-2);min-width:0}
+.lib-folder{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+.lib-missing{font-size:var(--fs-sm);color:var(--warning);flex:1}
+.pub-box{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--border2);border-radius:var(--radius-sm);background:var(--surface2);font-size:12px}
+.pub-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--text2)}

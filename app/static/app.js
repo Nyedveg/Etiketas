@@ -16,9 +16,11 @@ const api = {
   openFile:        (p)   => api.post('/api/open',   {path:p}),
   revealFile:      (p)   => api.post('/api/reveal', {path:p}),
   trashFile:       (p)   => api.post('/api/trash',  {path:p}),
-  getLabelsDir:    ()    => api.get('/api/labels_dir').then(r=>r.path),
+  publishFile:     (p)   => api.post('/api/publish', {path:p}),
+  unpublishFile:   (p)   => api.post('/api/unpublish', {path:p}),
+  getLibraries:    ()    => api.get('/api/libraries'),
+  syncLibrary:     (t)   => api.post('/api/libraries/sync', {title:t}),
   pickDir:         ()    => api.get('/api/pick_dir'),
-  ingest:          (p)   => api.post('/api/ingest', {path:p}),
   getTemplates:    ()    => api.get('/api/templates'),
   getHistory:      ()    => api.get('/api/history'),
   getColors:       ()    => api.get('/api/colors'),
@@ -73,6 +75,12 @@ const matchesSearch = (text, query) => {
 
 // ── Shared helpers ─────────────────────────────────────────────────────────────
 const removeFromMap=(setMap,path)=>setMap(m=>({...m,files:(m?.files??[]).filter(f=>f.path!==path)}));
+// A publish or unpublish answers with the files of that SKU's folder as SharePoint now has them.
+const putPublication=(setMap,changed)=>setMap(m=>({...m,files:(m?.files??[]).map(f=>f.path in changed?{...f,pub:changed[f.path]}:f)}));
+// Which of a print's states it is in: published (newest version), edited (an older version is published and the
+// newest is a draft), draft (never published), local (not on SharePoint yet). Null for a working file, or when
+// SharePoint couldn't be read.
+const pubState=f=>!f.print_file||f.pub===undefined?null:f.pub===null?'local':!f.pub.published?'draft':f.pub.current?'published':'edited';
 const categoryMap=config=>Object.fromEntries((config?.products??[]).map(p=>[p.name,p.category]));
 
 // ── Languages ────────────────────────────────────────────────────────────────────────
@@ -167,12 +175,21 @@ const TONE={
   print:  {bg:'var(--surface3)',             color:'var(--text)'},
   wip:    {bg:'rgba(var(--warning-rgb),.15)',color:'var(--warning)'},
   neutral:{bg:'var(--surface3)',             color:'var(--text2)'},
+  published:{bg:'var(--success)',           color:'var(--on-accent)'},   // filled: it stands out beside the green Label tag
+  draft:  {bg:'var(--surface3)',             color:'var(--text3)'},
 };
 const Tag=({tone,children})=><span className="badge" style={{background:TONE[tone].bg,color:TONE[tone].color}}>{children}</span>;
 const BadgeKind=({f})=><Tag tone={f.deze?'box':'label'}>{f.deze?tx('Box'):tx('Label')}</Tag>;
 const BadgePrint=()=><Tag tone="print">{tx('Print')}</Tag>;
 const BadgeFormat=({f,indd='InDesign'})=>f.extension==='.idml'?<Tag tone="idml">IDML</Tag>:<Tag tone="indd">{indd}</Tag>;
 const BadgeWip=()=><Tag tone="wip">WIP</Tag>;
+const PUB_TONE={published:'published',edited:'wip',draft:'draft',local:'draft'};
+const PUB_LABEL={published:tx('Published'),edited:tx('Published, edited since'),draft:tx('Draft'),local:tx('Not uploaded')};
+// What people who only read the library see of a print file. Working files are never published.
+const BadgePub=({f})=>{
+  const st=pubState(f);
+  return st&&<span title={st==='edited'?tx('Version {0} is published. The newest, {1}, is a draft.',f.pub.published,f.pub.version):undefined}><Tag tone={PUB_TONE[st]}>{PUB_LABEL[st]}</Tag></span>;
+};
 
 // Outline icons for the Browse toolbar (16px grid, stroke drawn to sit beside the sidebar icons).
 const stroke=(paths,size=14)=><svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths}</svg>;
@@ -207,24 +224,24 @@ const Icon = {
   Download:()=>stroke(<path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M2.5 13.5h11"/>),
 };
 
-// Builds an "open the containing folder in SharePoint" link from a file's
-// path relative to LABELS_DIR, e.g. base + "/MO/BioNPK%20Powder%20S%20500/EN/5kg".
-// The base is the synced library's root (Application settings -> General -> SharePoint links).
-function sharepointFolderLink(base, relPath){
-  if(!base||!relPath)return null;
-  const parts=relPath.split(/[\\/]/).slice(0,-1);
-  if(!parts.length)return null;
-  return base.replace(/\/+$/,'')+'/'+parts.map(encodeURIComponent).join('/')+'?web=1';
+// "Open in SharePoint" for a file: its SKU's folder, from the map path ("MO products\\M0100M1-EN0\\name.pdf")
+// and the address of the library it starts with.
+function sharepointFolderLink(libraries, relPath){
+  const parts=(relPath||'').split(/[\\/]/);
+  const lib=(libraries??[]).find(l=>l.title===parts[0]);
+  if(!lib||parts.length<3)return null;
+  const u=new URL(lib.url);
+  return u.origin+'/:f:/r'+u.pathname+'/'+parts.slice(1,-1).map(encodeURIComponent).join('/')+'?web=1';
 }
 
-function FileActions({path, onDeleted, sharepointBase}){
+function FileActions({path, onDeleted, libraries}){
   const handleDelete=async()=>{
     if(!window.confirm(tx('Do you REALLY want to delete this file?\n\nIt will be moved to the Recycle Bin.')))return;
     const r=await api.trashFile(path);
     if(r.ok){if(onDeleted)onDeleted(path);}
     else alert(tx('Could not delete file:\n')+(txs(r.error)||tx('Unknown error')));
   };
-  const spLink=sharepointFolderLink(sharepointBase,path);
+  const spLink=sharepointFolderLink(libraries,path);
   return(
     <div className="file-actions">
       <button className="btn btn-ghost btn-indesign btn-sm" title={tx('Open file')} onClick={()=>api.openFile(path)}><Icon.Open/></button>
@@ -434,6 +451,9 @@ function App(){
     setMap(m);
     if(s)setShipping(s);
   },[signedIn,skus.load]);
+  // The label files and which are published, read once the sign-in is known and again for another account.
+  const who=sp.status?(sp.status.account||'-'):null;
+  useEffect(()=>{if(who!==null)api.scanLabels().then(setMap).catch(()=>{});},[who]);
   const shippingNow=useRef(shipping);
   shippingNow.current=shipping;
   useEffect(()=>{if(signedIn&&(shippingNow.current?.error||shippingNow.current?.offline))reloadShipping();},[signedIn,sp.status?.account]);
@@ -455,8 +475,8 @@ function App(){
         <Topbar view={view} map={map} navigate={navigate}/>
         <div className={`content${['editor','settings','information','sku'].includes(view)?' no-scroll':''}`}>
           <div key={view} className="view-anim" style={{height:'100%'}}>
-            {view==='dashboard'&&<Dashboard map={map} config={config} refreshMap={refreshMap}/>}
-            {view==='new'&&<NewLabelWizard config={config} map={map} setMap={setMap} shipping={shipping} skuPacks={skuPacks}/>}
+            {view==='dashboard'&&<Dashboard map={map} config={config}/>}
+            {view==='new'&&<NewLabelWizard config={config} map={map} setMap={setMap} shipping={shipping} skuPacks={skuPacks} skus={skus} onSkuPage={()=>navigate('sku')}/>}
             {view==='browse'&&<LabelsBrowser map={map} setMap={setMap} config={config} onNewLabel={()=>navigate('new')}/>}
             {view==='information'&&<Information config={config} map={map} setMap={setMap} shipping={shipping}/>}
             {view==='shipment'&&<Shipment shipping={shipping} config={config} skuPacks={skuPacks} sp={sp} reloadShipping={reloadShipping}/>}
@@ -720,9 +740,7 @@ const PieCard=({title,data,size,thickness,centerLabel,centerNote})=>{
 const SectionTitle=({children})=><p className="section-title" style={{flexShrink:0}}>{children}</p>;
 const Divider=()=><div style={{height:1,background:'var(--border)',margin:'var(--space-4) 0',flexShrink:0}}/>;
 
-function Dashboard({map,config,refreshMap}){
-  const [ingesting,setIngesting]=useState(false);
-  const [ingestResult,setIngestResult]=useState(null);
+function Dashboard({map,config}){
   // null (not []) means "not loaded yet" -- lets the charts wait for real
   // data instead of mounting against an empty placeholder and then jumping
   // to the real values mid-animation once the fetch resolves.
@@ -736,15 +754,6 @@ function Dashboard({map,config,refreshMap}){
   const files=map?.files??[];
   const total=files.length;
   const wip=files.filter(f=>f.wip).length;
-  const handleReadFiles=async()=>{
-    const pick=await api.pickDir();
-    if(!pick.ok||!pick.path)return;
-    setIngesting(true); setIngestResult(null);
-    const res=await api.ingest(pick.path);
-    setIngestResult(res);
-    if(res.ok&&res.copied>0)await refreshMap();
-    setIngesting(false);
-  };
   // Everything below reads templates/history, which are still loading in the
   // background at this point -- render a lightweight placeholder instead of
   // computing (and mounting animated charts) against not-yet-real data.
@@ -793,26 +802,12 @@ function Dashboard({map,config,refreshMap}){
   const statusOther=total-wip-statusUnsorted-statusIndd;
   const statusData=[
     {label:'WIP',value:wip,color:'#12847E',desc:tx('in progress, not yet final')},
-    {label:tx('Unsorted'),value:statusUnsorted,color:'#CB4A64',desc:tx('not filed into a product folder')},
+    {label:tx('Unsorted'),value:statusUnsorted,color:'#CB4A64',desc:tx('name not recognised')},
     {label:'InDesign',value:statusIndd,color:'#AC3A87',desc:tx('finished and filed')},
     {label:tx('Other'),value:statusOther,color:'#9AA0AC',desc:tx('finished, non-.indd (PDF, IDML...)')},
   ];
   return(
     <div style={{display:'flex',flexDirection:'column',height:'100%',minHeight:780}}>
-      <div style={{flexShrink:0,display:'flex',alignItems:'center',gap:'var(--space-3)',flexWrap:'wrap'}}>
-        <button className="btn btn-primary" onClick={handleReadFiles} disabled={ingesting}>
-          {ingesting?<><div className="spinner" style={{width:14,height:14}}/>{tx('Reading files...')}</>:tx('Read files from folder')}
-        </button>
-        {ingestResult&&(
-          <span style={{fontSize:13,color:ingestResult.ok?'var(--success)':'var(--danger)'}}>
-            {ingestResult.ok
-              ?tx('{0} file(s) copied, {1} already existed{2}',ingestResult.copied,ingestResult.skipped,ingestResult.errors?tx(' ({0} errors)',ingestResult.errors):'')
-              :txs(ingestResult.error)}
-          </span>
-        )}
-      </div>
-      <Divider/>
-
       <div style={{flexShrink:0}}>
         <SectionTitle>{tx('Activity')}</SectionTitle>
         <div style={{display:'flex',gap:'var(--space-4)'}}>
@@ -985,7 +980,25 @@ function SafetyOutcome({safety:s}){
   );
 }
 
-function NewLabelWizard({config,map,setMap,shipping,skuPacks}){
+// Whether the typed SKU can take the new label: it must be on SKU Master, which its folder on the products site is
+// made from, and that folder's library must be synced here. SKU Master that can't be read leaves the check to
+// the server, which looks for the folder.
+function SkuCheck({sku,item,lib,skus,onSkuPage}){
+  const line=(cls,text)=><div className={cls} style={{fontSize:11,marginTop:6}}>{text}</div>;
+  if(!sku)return line('ship-warn',tx('⚠ Type the rest of the SKU. The files are saved in its folder on the products site, and it goes in the label footer.'));
+  if(!lib)return line('ship-warn',tx('No label library holds SKUs starting with {0}',sku[0]));
+  if(item===null)return(
+    <div style={{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',marginTop:6,fontSize:11}}>
+      <span className="ship-warn">{tx("{0} isn't on SKU Master. Add it on the SKU page first: its folder is made from there.",sku)}</span>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={onSkuPage}>{tx('Open the SKU page')}</button>
+    </div>
+  );
+  if(!lib.folder)return line('ship-warn',tx("{0} isn't synced to this PC. Sync it in Application settings → General.",lib.title));
+  if(item===undefined)return line('hint',tx("SKU Master can't be checked now ({0}). The SKU's folder is looked for when the files are made.",txs(skus?.data?.error)||tx('not signed in')));
+  return line('saved-note',tx('✓ {0} · saved in {1} › {2}',item.name||sku,lib.title,sku));
+}
+
+function NewLabelWizard({config,map,setMap,shipping,skuPacks,skus,onSkuPage}){
   const removeFile=p=>removeFromMap(setMap,p);
   const [step,setStep]=useState(1);
   const [product,setProduct]=useState(null);
@@ -1009,6 +1022,10 @@ function NewLabelWizard({config,map,setMap,shipping,skuPacks}){
   const skuBegin=skuStartForLabel(shipping,product,size,skuPacks);
   const sku=typedSku??skuBegin;
   const skuTyped=sku.trim()&&sku.trim()!==skuBegin?sku.trim():'';
+  const skuRows=skus?.data?.tables?.skus;
+  const skuItem=skuTyped&&skuRows?skuRows.find(r=>(r.code||'').toUpperCase()===skuTyped)??null:undefined;
+  const skuLib=skuTyped?(map?.libraries??[]).find(l=>l.skuLetters.toUpperCase().includes(skuTyped[0]))??null:null;
+  const skuReady=!!skuTyped&&skuItem!==null&&!!skuLib?.folder;
   useEffect(()=>{api.getColors().then(r=>{if(r?.colors)setProdColors(r.colors);});},[]);
   useEffect(()=>{api.checkAssets().then(r=>{if(r&&!r.error)setProdAssets(r);});},[]);
   const enabledProducts=(config?.products??[]).filter(p=>p.enabled).sort((a,b)=>a.name.localeCompare(b.name));
@@ -1044,7 +1061,7 @@ function NewLabelWizard({config,map,setMap,shipping,skuPacks}){
     const skipBox=selectedBox===null;
     const labelPath=skipLabel?null:(tmplInfo?.labels?.[selectedLabel]?.file?.path??null);
     const boxPath=skipBox?null:(tmplInfo?.boxes?.[selectedBox]?.file?.path??null);
-    const res=await api.createLabel({product,languages,packagingSize:size,labelTemplatePath:labelPath,boxTemplatePath:boxPath,langFiles,footerValues:skuTyped?{sku:skuTyped}:null,skipLabel,skipBox});
+    const res=await api.createLabel({product,languages,packagingSize:size,sku:skuTyped,labelTemplatePath:labelPath,boxTemplatePath:boxPath,langFiles,skipLabel,skipBox});
     if(res.success&&res.results?.length){const m=await api.loadMap();setMap(m);}
     setResult(res);setLoading(false);setStep(6);
   };
@@ -1221,18 +1238,16 @@ function NewLabelWizard({config,map,setMap,shipping,skuPacks}){
           </div>
           {/* The SKU comes after the size, since its start includes the pack. */}
           {size&&(
-            <div style={{flexShrink:0,marginTop:16,borderTop:'1px solid var(--border2)',paddingTop:14,maxWidth:420}}>
-              <div style={{fontSize:11,fontWeight:500,color:'var(--text3)',textTransform:'uppercase',letterSpacing:'.06em',marginBottom:10}}>{txj('Label details {0}',<span style={{fontSize:10,fontWeight:400,textTransform:'none',letterSpacing:0,color:'var(--text3)'}}>{tx('— optional, written into the label footer')}</span>)}
-              </div>
-              <label htmlFor="label-sku" style={{display:'block',fontSize:11,color:'var(--text2)',marginBottom:4}}>{tx('SKU code')}</label>
+            <div style={{flexShrink:0,marginTop:16,borderTop:'1px solid var(--border2)',paddingTop:14,maxWidth:460}}>
+              <label htmlFor="label-sku" style={{display:'block',fontSize:11,fontWeight:500,color:'var(--text3)',textTransform:'uppercase',letterSpacing:'.06em',marginBottom:8}}>{tx('SKU code')}</label>
               <input id="label-sku" className="input mono" type="text" autoComplete="off" value={sku} onChange={e=>setSku(e.target.value.toUpperCase())} placeholder={tx('e.g. X0000M5-EN0')} style={{width:'100%',boxSizing:'border-box'}}
                 onFocus={caretToEnd}/>
-              {!skuTyped&&<div style={{fontSize:11,color:'var(--warning)',marginTop:6}}>{tx('⚠ No SKU provided')}</div>}
+              <SkuCheck sku={skuTyped} item={skuItem} lib={skuLib} skus={skus} onSkuPage={onSkuPage}/>
             </div>
           )}
           <div className="flex mt-4 gap-2" style={{flexShrink:0}}>
             <button className="btn btn-ghost" onClick={()=>setStep(3)}>{tx('← Back')}</button>
-            <button className="btn btn-primary ml-auto" disabled={!size} onClick={()=>setStep(5)}>{tx('Next →')}</button>
+            <button className="btn btn-primary ml-auto" disabled={!size||!skuReady} onClick={()=>setStep(5)}>{tx('Next →')}</button>
           </div>
         </div>
       )}
@@ -1242,6 +1257,7 @@ function NewLabelWizard({config,map,setMap,shipping,skuPacks}){
             <div className="review-row"><span className="review-label">{tx('Product')}</span><span className="review-value" style={{fontWeight:500}}>{product}</span></div>
             <div className="review-row"><span className="review-label">{tx('Languages')}</span><span className="review-value">{languages.map(c=>`${c} ${langOf(c)?.name??''}`.trim()).join(' · ')}</span></div>
             <div className="review-row"><span className="review-label">{tx('Size')}</span><span className="review-value">{size} <span style={{color:'var(--text3)',fontFamily:'var(--font-mono)',fontSize:11}}>{tmplInfo?.dimensions}</span></span></div>
+            <div className="review-row"><span className="review-label">SKU</span><span className="review-value"><span className="mono">{skuTyped}</span> <span style={{color:'var(--text3)',fontSize:11}}>{tx('saved in {0}',skuLib?.title??'?')}</span></span></div>
             {tmplInfo?.shelfLife?.texts?.length>0&&(
               <div className="review-row"><span className="review-label">{tx('Shelf life')}</span>
                 <span className="review-value">
@@ -1293,7 +1309,7 @@ function NewLabelWizard({config,map,setMap,shipping,skuPacks}){
                           <td style={{fontFamily:'var(--font-mono)',fontSize:12}}>{f.languages?.join(' . ')??'--'}</td>
                           <td style={{fontFamily:'var(--font-mono)',fontSize:12}}>{f.packaging??'--'}</td>
                           <td style={{fontFamily:'var(--font-mono)',fontSize:11,color:'var(--text3)'}}>{f.date??'--'}</td>
-                          <td><FileActions path={f.path} onDeleted={removeFile} sharepointBase={config?.sharepointBaseUrl}/></td>
+                          <td><FileActions path={f.path} onDeleted={removeFile} libraries={map?.libraries}/></td>
                         </tr>
                       ))}
                     </tbody>
@@ -1589,8 +1605,9 @@ function Information({config,map,setMap,shipping}){
                               <BadgeKind f={f}/>
                               {f.print_file?<BadgePrint/>:<BadgeFormat f={f} indd="INDD"/>}
                               {f.wip&&<BadgeWip/>}
+                              <BadgePub f={f}/>
                             </div></td>
-                            <td><FileActions path={f.path} onDeleted={removeFile} sharepointBase={config?.sharepointBaseUrl}/></td>
+                            <td><FileActions path={f.path} onDeleted={removeFile} libraries={map?.libraries}/></td>
                           </tr>
                         ))}
                       </tbody>
@@ -1627,9 +1644,11 @@ const SIZE_OPTIONS=[['1kg-1l','1kg / 1L'],['5kg-5l','5kg / 5L'],['250g','250g'],
 const STATUS_OPTIONS=[['wip',tx('Work in progress')],['unsorted',tx('Unsorted')]];
 const STATUS_HINT={unsorted:tx('name not recognised')};
 const STATUS_TONE={wip:'wip',unsorted:'neutral'};
-const FACET_NAME={cat:tx('Category'),kinds:tx('Type'),formats:tx('Format'),sizes:tx('Size'),status:tx('Status'),langs:tx('Language')};
-const FACET_KEYS=['cat','kinds','formats','sizes','status','langs'];
-const NO_FILTERS={cat:null,kinds:[],formats:[],sizes:[],status:[],langs:[],langMode:'all'};
+const PUB_OPTIONS=[['published',PUB_LABEL.published],['edited',PUB_LABEL.edited],['draft',PUB_LABEL.draft],['local',PUB_LABEL.local]];
+const PUB_HINT={draft:tx('never published'),local:tx('not on SharePoint yet')};
+const FACET_NAME={cat:tx('Category'),kinds:tx('Type'),formats:tx('Format'),sizes:tx('Size'),pub:tx('Publication'),status:tx('Status'),langs:tx('Language')};
+const FACET_KEYS=['cat','kinds','formats','sizes','pub','status','langs'];
+const NO_FILTERS={cat:null,kinds:[],formats:[],sizes:[],pub:[],status:[],langs:[],langMode:'all'};
 // Browse Files opens on the print files, the ones most often looked for. Clear all shows every file.
 const BROWSE_START_FILTERS={...NO_FILTERS,formats:['print']};
 const NO_FILES=[];
@@ -1656,6 +1675,7 @@ const FACET_HAS={
   kinds:  (f,v)=>v==='box'?f.deze:!f.deze,
   formats:(f,v)=>v==='print'?f.print_file:v==='idml'?f.extension==='.idml':f.extension==='.indd',
   sizes:  (f,v)=>sizeMatches(f,v),
+  pub:    (f,v)=>pubState(f)===v,
   status: (f,v)=>v==='wip'?f.wip:!f.sorted,
   langs:  (f,v)=>(f.languages??[]).includes(v),
 };
@@ -1670,13 +1690,13 @@ const facetPasses=(f,key,filters,ctx)=>{
 };
 const filterFiles=(entries,filters,query,ctx,except)=>
   entries.filter(e=>matchesSearch(e.hay,query)&&FACET_KEYS.every(k=>k===except||facetPasses(e.f,k,filters,ctx)));
-const searchText=(f,langName)=>`${f.filename} ${f.product||''} ${(f.languages??[]).map(c=>langName[c]||'').join(' ')}`;
+const searchText=(f,langName)=>`${f.filename} ${f.sku||''} ${f.product||''} ${(f.languages??[]).map(c=>langName[c]||'').join(' ')}`;
 
 // How many files each option would give. A facet is counted without its own selection (what the
 // option gives on its own) -- except language "all" matching, counted with it (what adding the
 // option would leave), so an option that would empty the list reads 0.
 const facetCounts=(entries,filters,query,ctx,langCodes)=>{
-  const values={cat:CATEGORIES,kinds:KIND_OPTIONS.map(o=>o[0]),formats:FORMAT_OPTIONS.map(o=>o[0]),sizes:SIZE_OPTIONS.map(o=>o[0]),status:STATUS_OPTIONS.map(o=>o[0]),langs:langCodes};
+  const values={cat:CATEGORIES,kinds:KIND_OPTIONS.map(o=>o[0]),formats:FORMAT_OPTIONS.map(o=>o[0]),sizes:SIZE_OPTIONS.map(o=>o[0]),pub:PUB_OPTIONS.map(o=>o[0]),status:STATUS_OPTIONS.map(o=>o[0]),langs:langCodes};
   const out={};
   for(const key of FACET_KEYS){
     const pool=filterFiles(entries,filters,query,ctx,key==='langs'&&filters.langMode==='all'?null:key);
@@ -1694,6 +1714,7 @@ const appliedItems=(filters,langName)=>{
   filters.kinds.forEach(v=>items.push({key:'kinds',value:v,k:tx('Type'),label:label(KIND_OPTIONS,v),tone:TONE[v]}));
   filters.formats.forEach(v=>items.push({key:'formats',value:v,k:tx('Format'),label:label(FORMAT_OPTIONS,v),tone:TONE[v]}));
   filters.sizes.forEach(v=>items.push({key:'sizes',value:v,k:tx('Size'),label:label(SIZE_OPTIONS,v),tone:TONE.neutral}));
+  filters.pub.forEach(v=>items.push({key:'pub',value:v,k:tx('Publication'),label:label(PUB_OPTIONS,v),tone:TONE[PUB_TONE[v]]}));
   filters.status.forEach(v=>items.push({key:'status',value:v,k:tx('Status'),label:label(STATUS_OPTIONS,v),tone:TONE[STATUS_TONE[v]]}));
   filters.langs.forEach(v=>items.push({key:'langs',value:v,k:tx('Language'),label:langName[v]||v,tone:TONE.neutral}));
   return items;
@@ -1705,6 +1726,7 @@ const withoutItem=(filters,{key,value})=>key==='cat'?{...filters,cat:null}:{...f
 const NAT=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 const SORT_KEY={
   filename:f=>f.filename,
+  sku:f=>f.sku||null,
   product:f=>f.product||null,
   cat:(f,catOf)=>catOf[f.product]||null,
   languages:f=>f.languages?.length?f.languages.join(' '):null,
@@ -1724,7 +1746,7 @@ const sortFiles=(files,{key,dir},catOf)=>{
     return sign*r||NAT.compare(a.path,b.path);
   });
 };
-const COLUMNS=[['filename',tx('Filename')],['product',tx('Product')],['cat',tx('Cat')],['languages',tx('Languages')],['size',tx('Size')],['date',tx('Date')],['type',tx('Type')]];
+const COLUMNS=[['filename',tx('Filename')],['sku','SKU'],['product',tx('Product')],['cat',tx('Cat')],['languages',tx('Languages')],['size',tx('Size')],['date',tx('Date')],['type',tx('Type')]];
 const SortTh=({k,label,sort,onSort})=>{
   const on=sort.key===k;
   return(
@@ -1845,6 +1867,7 @@ const BrowseRow=memo(function BrowseRow({f,cat,selected,onSelect}){
   return(
     <tr className={selected?'row-selected':''} onClick={()=>onSelect(f)} style={{cursor:'pointer'}}>
       <td className="path-cell" title={f.path}>{f.filename}</td>
+      <td style={{fontFamily:'var(--font-mono)',fontSize:12,whiteSpace:'nowrap'}}>{f.sku??'--'}</td>
       <td style={{fontSize:13}}>{f.product??<span style={{color:'var(--text3)'}}>--</span>}</td>
       <td>{cat&&<span className="badge" style={{background:catStyle(cat).bg,color:catStyle(cat).color}}>{cat}</span>}</td>
       <td style={{fontFamily:'var(--font-mono)',fontSize:12}}>{f.languages?.join(' . ')??'--'}</td>
@@ -1854,6 +1877,7 @@ const BrowseRow=memo(function BrowseRow({f,cat,selected,onSelect}){
         <BadgeKind f={f}/>
         {f.print_file?<BadgePrint/>:<BadgeFormat f={f}/>}
         {f.wip&&<BadgeWip/>}
+        <BadgePub f={f}/>
       </div></td>
     </tr>
   );
@@ -1863,8 +1887,46 @@ const BrowseRow=memo(function BrowseRow({f,cat,selected,onSelect}){
 // (until the page is reloaded).
 const browseMemory={};
 
+// Above the file list: a label library this PC doesn't sync (its files can't be listed), and publication SharePoint
+// couldn't be read.
+function LibraryNotices({map}){
+  const missing=(map?.libraries??[]).filter(l=>!l.folder);
+  const error=map?.publication?.error;
+  if(!missing.length&&!error)return null;
+  return(
+    <div className="lib-notices">
+      {missing.length>0&&(
+        <div className="alert alert-warning">
+          <div>{txn(missing.length,"{1} isn't synced to this PC, so its labels aren't listed.","{1} aren't synced to this PC, so their labels aren't listed.",missing.map(l=>l.title).join(', '))}</div>
+          <LibrarySyncButtons libraries={missing}/>
+        </div>
+      )}
+      {error&&<div className="alert alert-warning">{tx("Which files are published couldn't be read: {0}",txs(error))}</div>}
+    </div>
+  );
+}
+
+// Sync asks OneDrive on this PC to sync a label library, as the library's Sync button in SharePoint does.
+function LibrarySyncButtons({libraries}){
+  const [said,setSaid]=useState({});
+  const sync=async title=>{
+    const r=await api.syncLibrary(title);
+    setSaid(a=>({...a,[title]:r.ok?tx('OneDrive is setting up {0}. Rescan once it has finished.',title):txs(r.error)||tx('Could not start the sync.')}));
+  };
+  return(
+    <div className="lib-sync">
+      {libraries.map(l=>(
+        <Fragment key={l.title}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={()=>sync(l.title)}>{tx('Sync {0}',l.title)}</button>
+          {said[l.title]&&<span className="hint">{said[l.title]}</span>}
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
 function LabelsBrowser({map,setMap,config,onNewLabel}){
-  const [selected,setSelected]=useState(null);
+  const [selectedRaw,setSelected]=useState(null);
   const removeFile=useCallback(p=>{
     removeFromMap(setMap,p);
     setSelected(s=>s?.path===p?null:s);
@@ -1886,6 +1948,8 @@ function LabelsBrowser({map,setMap,config,onNewLabel}){
   },[]);
 
   const files=map?.files??NO_FILES;
+  // The row as the map has it now: a publish changes the file after it was picked.
+  const selected=useMemo(()=>selectedRaw&&(files.find(f=>f.path===selectedRaw.path)??null),[files,selectedRaw]);
   const catOf=useMemo(()=>categoryMap(config),[config]);
   const ctx=useMemo(()=>({catOf}),[catOf]);
   const {names:langName,byCode:langByCode}=useLanguages(config);
@@ -1921,6 +1985,7 @@ function LabelsBrowser({map,setMap,config,onNewLabel}){
   const formatOpts=opt('formats',FORMAT_OPTIONS,(v,l)=>tag(v,l));
   const sizeOpts=opt('sizes',SIZE_OPTIONS,(v,l)=><span className="fb-mono">{l}</span>);
   const statusOpts=opt('status',STATUS_OPTIONS,(v,l)=>tag(STATUS_TONE[v],l,STATUS_HINT[v]));
+  const pubOpts=opt('pub',PUB_OPTIONS,(v,l)=>tag(PUB_TONE[v],l,PUB_HINT[v]));
   const langOpts=langOptions.map(code=>({value:code,label:langName[code]||code,search:langText(langByCode[code]??{code,name:''}),count:counts.langs[code]??0,
     node:<><span className="fb-code">{code}</span><span>{langName[code]||''}</span></>}));
   const menu=(id,Ico,opts,extra)=>(
@@ -1959,17 +2024,17 @@ function LabelsBrowser({map,setMap,config,onNewLabel}){
           {menu('formats',Icon.File,formatOpts)}
           {menu('sizes',Icon.Ruler,sizeOpts)}
           {langOptions.length>0&&menu('langs',Icon.Globe,langOpts,{searchable:true,footer:langMode})}
+          {menu('pub',Icon.Check,pubOpts)}
           {menu('status',Icon.Flag,statusOpts)}
         </div>
         <div className="fb-row fb-summary">
           <span className="fb-total">{applied.length>0||searching?tx('Showing {0} of {1} files',sorted.length,files.length):`${files.length} files`}</span>
           {applied.map(it=><FilterPill key={it.key+it.value} item={it} onRemove={()=>setFilters(withoutItem(filters,it))}/>)}
           {applied.length>0&&<button type="button" className="fb-link" onClick={clearAll}>{tx('Clear all')}</button>}
-          <button type="button" className="btn btn-folder btn-sm fb-folder" onClick={async()=>{const p=await api.getLabelsDir();api.openFile(p);}}>
-            <Icon.Folder/>{tx('Open labels folder')}</button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={onNewLabel}>{tx('+ New label')}</button>
+          <button type="button" className="btn btn-primary btn-sm fb-folder" onClick={onNewLabel}>{tx('+ New label')}</button>
         </div>
       </div>
+      <LibraryNotices map={map}/>
       <div style={{display:'flex',gap:16,alignItems:'flex-start'}}>
         <div style={{flex:1,minWidth:0}}>
           {sorted.length===0?(
@@ -1998,7 +2063,8 @@ function LabelsBrowser({map,setMap,config,onNewLabel}){
             </div>
           )}
         </div>
-        <FilePreviewPanel file={selected} sharepointBase={config?.sharepointBaseUrl} langName={langName} onDeleted={removeFile}/>
+        <FilePreviewPanel file={selected} files={files} libraries={map?.libraries} langName={langName} onDeleted={removeFile}
+          onPublished={changed=>putPublication(setMap,changed)}/>
       </div>
     </div>
   );
@@ -2088,7 +2154,51 @@ function ProductMockup({product,mapRev}){
 // Pages / Mockup and Front / Back, kept while you click through files (until the page is reloaded).
 const previewMemory={mode:'pages',view:'front'};
 
-function FilePreviewPanel({file,sharepointBase,langName,onDeleted}){
+// A print file's publication in the preview panel, with Publish or Unpublish. Publishing takes the older published
+// print of the same kind in the SKU's folder out of publication, which the question says before anything changes.
+function PublicationBox({file,files,onPublished}){
+  const [busy,setBusy]=useState(false);
+  const [said,setSaid]=useState(null);
+  useEffect(()=>setSaid(null),[file.path]);
+  const st=pubState(file);
+  if(!file.print_file)return null;
+  const p=file.pub;
+  const others=(files??[]).filter(f=>f.path!==file.path&&f.library===file.library&&f.sku===file.sku&&f.print_file&&!!f.deze===!!file.deze&&f.pub?.published&&f.pub.current);
+  const run=async publish=>{
+    const ask=publish
+      ?tx('Publish {0}?\n\nEveryone who can read the {1} library will see this file.',file.filename,file.library)+(others.length?'\n\n'+tx('This takes out of publication:\n{0}',others.map(f=>f.filename).join('\n')):'')
+      :tx('Unpublish {0}?\n\nPeople who only read the library will no longer see this version.',file.filename);
+    if(!window.confirm(ask))return;
+    setBusy(true);setSaid(null);
+    const r=await (publish?api.publishFile:api.unpublishFile)(file.path).catch(()=>({ok:false,error:tx('Could not reach Etiketas. Is it still running?')}));
+    setBusy(false);
+    if(!r.ok)return setSaid({error:txs(r.error)||tx('Unknown error')});
+    onPublished?.(r.files??{});
+    setSaid({notes:(r.notes??[]).map(txs)});
+  };
+  const line=st==='published'?tx('Published, version {0}',p.published)
+    :st==='edited'?tx('Version {0} is published. The newest, {1}, is a draft.',p.published,p.version)
+    :st==='draft'?tx('Not published (draft {0})',p.version)
+    :st==='local'?tx("Not on SharePoint yet: OneDrive hasn't uploaded it.")
+    :tx('Unknown: Rescan once SharePoint can be reached.');
+  return(
+    <div className="pub-box">
+      <div className="pub-line">{st&&<Tag tone={PUB_TONE[st]}>{PUB_LABEL[st]}</Tag>}<span>{line}</span></div>
+      {p?.status&&<div className="hint">{tx('Status in SharePoint: {0}',p.status)}</div>}
+      {p?.checkedOut&&<div className="hint">{tx("Checked out in SharePoint: it can't be published until it is checked in.")}</div>}
+      {(st==='draft'||st==='edited'||st==='published')&&(
+        <div className="flex gap-2">
+          {st!=='published'&&<button type="button" className="btn btn-primary btn-sm" disabled={busy||p.checkedOut} onClick={()=>run(true)}>{busy?<div className="spinner" style={{width:12,height:12}}/>:<Icon.Check/>}{tx('Publish')}</button>}
+          {st==='published'&&<button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={()=>run(false)}>{busy&&<div className="spinner" style={{width:12,height:12}}/>}{tx('Unpublish')}</button>}
+        </div>
+      )}
+      {said?.error&&<div className="alert alert-error">{said.error}</div>}
+      {said?.notes?.map(n=><div key={n} className="hint">{n}</div>)}
+    </div>
+  );
+}
+
+function FilePreviewPanel({file,files,libraries,langName,onDeleted,onPublished}){
   const [infoRaw,setInfo]=useState(null);
   const panelRef=useRef(null);
   const [maxH,setMaxH]=useState(null);
@@ -2157,6 +2267,7 @@ function FilePreviewPanel({file,sharepointBase,langName,onDeleted}){
         {file.wip&&<BadgeWip/>}
       </div>
       <div style={{fontSize:12,color:'var(--text2)',display:'flex',flexDirection:'column',gap:3}}>
+        {file.sku&&<div><b>SKU:</b> <span className="mono">{file.sku}</span> <span style={{color:'var(--text3)'}}>· {file.library}</span></div>}
         {file.product&&<div><b>{tx('Product:')}</b> {file.product}</div>}
         {file.packaging&&<div><b>{tx('Pack size:')}</b> {file.packaging}</div>}
         {/* By name when the language list has it; a code it doesn't have shows as it is. */}
@@ -2168,7 +2279,8 @@ function FilePreviewPanel({file,sharepointBase,langName,onDeleted}){
         {colorRows.map(([k,v],i)=><div key={i}><b>{k}:</b> {v}</div>)}
         {info&&col?.profiles&&colorRows.length===0&&<div><b>{tx('Color:')}</b> <span style={{color:'var(--text3)'}}>{tx('no ICC profile embedded')}</span></div>}
       </div>
-      <div className="file-preview-actions"><FileActions path={file.path} onDeleted={onDeleted} sharepointBase={sharepointBase}/></div>
+      <PublicationBox file={file} files={files} onPublished={onPublished}/>
+      <div className="file-preview-actions"><FileActions path={file.path} onDeleted={onDeleted} libraries={libraries}/></div>
       <div style={{flex:1,overflowY:'auto',display:'flex',flexDirection:'column',gap:10,borderTop:'1px solid var(--border)',paddingTop:10,minHeight:0}}>
         {mock&&(
           <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,flexShrink:0}}>
@@ -3941,10 +4053,36 @@ function useDarkMode(){
   return [dark,setDark];
 }
 
-function GeneralTab({cfg,setCfg,save,saved,refreshMap,checkUpdates,hasUnsaved,sp}){
+// The label libraries on the products site, and where OneDrive keeps each on this PC.
+function LabelLibrariesCard({scanned}){
+  const [libs,setLibs]=useState(null);
+  useEffect(()=>{api.getLibraries().then(r=>setLibs(r.libraries??[])).catch(()=>setLibs([]));},[scanned]);
+  return(
+    <SettingCard title={tx('Label libraries')} desc={tx('Label files are on the products site, in a folder for each SKU. Etiketas works on the copy OneDrive keeps on this PC.')}>
+      {libs===null?<div className="spinner"/>:libs.length===0?<div className="hint">{tx('sharepoint.json names no label libraries.')}</div>:(
+        <div className="lib-list">
+          {libs.map(l=>(
+            <div key={l.title} className="lib-row">
+              <div className="lib-name"><b>{l.title}</b><span className="hint">{tx('SKUs starting with {0}',l.skuLetters.split('').join(', '))}</span></div>
+              <div className="lib-where">
+                {l.folder?<span className="hint mono lib-folder" title={l.folder}>{l.folder}</span>:<span className="lib-missing">{tx('Not synced to this PC')}</span>}
+                {l.folder&&<button type="button" className="btn btn-folder btn-sm" title={tx('Show in Explorer')} onClick={()=>api.openFile(l.folder)}><Icon.Folder/></button>}
+                <button type="button" className="btn btn-ghost btn-sm" title={tx('Open in SharePoint')} onClick={()=>window.open(l.url,'_blank')}><Icon.External/></button>
+              </div>
+            </div>
+          ))}
+          {libs.some(l=>!l.folder)&&<LibrarySyncButtons libraries={libs.filter(l=>!l.folder)}/>}
+        </div>
+      )}
+    </SettingCard>
+  );
+}
+
+function GeneralTab({refreshMap,checkUpdates,hasUnsaved,sp}){
   const [scanning,setScanning]=useState(false);
+  const [scanned,setScanned]=useState(0);
   const [dark,setDark]=useDarkMode();
-  const handleScan=async()=>{setScanning(true);await refreshMap();setScanning(false);};
+  const handleScan=async()=>{setScanning(true);await refreshMap();setScanning(false);setScanned(n=>n+1);};
   return(
     <div className="scroll-y" style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'var(--space-4)',alignContent:'start'}}>
       <SettingCard title={tx('Interface language')} desc={tx('The language of Etiketas itself, on this PC. Labels and documents keep their own languages.')}>
@@ -3964,18 +4102,12 @@ function GeneralTab({cfg,setCfg,save,saved,refreshMap,checkUpdates,hasUnsaved,sp
           <label className="toggle"><input type="checkbox" aria-label={tx('Dark mode')} checked={dark} onChange={e=>setDark(e.target.checked)}/><span className="toggle-slider"/></label>
         </div>
       </SettingCard>
-      <SettingCard title={tx('File Map')} desc={tx('Rescan the labels folder to pick up newly added or renamed files.')}>
+      <SettingCard title={tx('File Map')} desc={tx('Rescan the label libraries to pick up new or renamed files, and to read which are published.')}>
         <button className="btn btn-ghost w-full" onClick={handleScan} disabled={scanning}>
-          {scanning?<><div className="spinner"/>{tx('Scanning...')}</>:<><Icon.Refresh/>{tx('Rescan labels folder')}</>}
+          {scanning?<><div className="spinner"/>{tx('Scanning...')}</>:<><Icon.Refresh/>{tx('Rescan label libraries')}</>}
         </button>
       </SettingCard>
-      <SettingCard title={tx('SharePoint links')} desc={tx('Base URL of the synced SharePoint folder (the part before the product/size path). Used to add an \'Open in SharePoint\' button next to files.')}>
-        <div className="flex gap-2 items-center">
-          <input className="input" placeholder="https://yourtenant.sharepoint.com/:f:/r/sites/.../Etiketas" value={cfg.sharepointBaseUrl||''} onChange={e=>setCfg({...cfg,sharepointBaseUrl:e.target.value})} style={{flex:1}}/>
-          <button className="btn btn-primary" onClick={save}>{tx('Save')}</button>
-        </div>
-        {saved&&<div className="saved-note" style={{marginTop:'var(--space-2)'}}>{tx('✓ Saved')}</div>}
-      </SettingCard>
+      <LabelLibrariesCard scanned={scanned}/>
       <UpdatesCard checkUpdates={checkUpdates}/>
       <MicrosoftCard sp={sp}/>
     </div>
@@ -4759,7 +4891,8 @@ const SkuLabelFiles=({found})=>found&&(
         <div key={f.path} className="sku-file">
           <BadgeKind f={f}/>
           {f.print_file?<BadgePrint/>:<BadgeFormat f={f}/>}
-          <span className="sku-file-name mono" title={f.filename}>{f.filename}</span>
+          <BadgePub f={f}/>
+          <span className="sku-file-name mono" title={f.path}>{f.filename}</span>
           <button className="btn btn-ghost btn-sm" title={tx('Open file')} onClick={()=>api.openFile(f.path)}><Icon.Open/></button>
           <button className="btn btn-folder btn-sm" title={tx('Show in Explorer')} onClick={()=>api.revealFile(f.path)}><Icon.Folder/></button>
         </div>

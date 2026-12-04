@@ -68,6 +68,13 @@
     [/^There is no (.+) in the labels folder$/, 'There is no {0} in the labels folder'],
     [/^Nothing was saved, because the lists changed after this page read them: (.+)\. Their changes are shown now; make yours again\.$/, 'Nothing was saved, because the lists changed after this page read them: {0}. Their changes are shown now; make yours again.'],
     [/^(\d+) of (\d+) changes were saved, then: (.+) The lists are shown as they are now\.$/, '{0} of {1} changes were saved, then: {2} The lists are shown as they are now.'],
+    [/^No label library holds SKUs starting with (.+)$/, 'No label library holds SKUs starting with {0}'],
+    [/^(.+) isn't synced to this PC\. Sync it in Application settings → General\.$/, "{0} isn't synced to this PC. Sync it in Application settings → General."],
+    [/^OneDrive syncs (.+) read-only on this PC, so no new file can be saved in it\. A library syncs read-only while it has a required column\.$/, 'OneDrive syncs {0} read-only on this PC, so no new file can be saved in it. A library syncs read-only while it has a required column.'],
+    [/^(.+) has no folder for (.+) on this PC yet\. Its document set is made when the SKU is added to SKU Master; wait for OneDrive to bring it, then try again\.$/, '{0} has no folder for {1} on this PC yet. Its document set is made when the SKU is added to SKU Master; wait for OneDrive to bring it, then try again.'],
+    [/^(.+) still shows version (.+) to readers: it has a newer draft, and only a published newest version can be taken out of publication\.$/, '{0} still shows version {1} to readers: it has a newer draft, and only a published newest version can be taken out of publication.'],
+    [/^(.+) now shows its earlier version (.+) to readers\.$/, '{0} now shows its earlier version {1} to readers.'],
+    [/^Readers now see its earlier version (.+)\.$/, 'Readers now see its earlier version {0}.'],
   ];
   window.txs = message => {
     if (!message || lang === 'en') return message;

@@ -1,5 +1,4 @@
-"""Label filename conventions, shared by the app (etiketas.py) and the folder
-organizer (organizer.py) so the two can never disagree about what a name means:
+"""Label filename conventions, the one place that says what a name means:
 
     ProductName[_NEW]_Packaging_LANG1[_LANG2..]_WxH_YYYY_MM[_box][+2mm_bleeds].ext
 

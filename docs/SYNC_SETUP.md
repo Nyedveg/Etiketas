@@ -32,6 +32,20 @@ already consistent per Microsoft 365 tenant, and `%USERPROFILE%`
 automatically resolves to each person's own home folder — so nobody
 needs to type their own username anywhere.
 
+### The label libraries
+
+The label files themselves (print PDFs and InDesign working files) are on the
+products site, in its label libraries, one folder (a document set) for each SKU.
+`sharepoint.json` in the labels folder names the libraries (`labelLibraries`).
+Sync each library to the PC: in Etiketas, **Application settings → General →
+Label libraries → Sync**, or the library's own **Sync** button in the browser.
+Etiketas finds the synced copy by itself, wherever OneDrive puts it. Whether a
+print file is published is read from SharePoint: a published file is a major
+version, the one people who only read the library see.
+
+Since the label files moved there, `Documents\Etiketas` holds only the shared
+settings and lists; the old label files in it are an archive the app no longer lists.
+
 ### The shared label resources folder
 
 Templates, QR codes, logos and translations come from a second shared folder,
