@@ -46,6 +46,7 @@ const api = {
   signOut:             ()    => api.post('/api/sharepoint/sign_out', {}),
   getSkus:             ()    => api.get('/api/skus'),
   addSku:              (s)   => api.post('/api/skus/add', s),
+  addSkuRoot:          (r)   => api.post('/api/skus/root', r),
   saveSkus:            (c)   => api.post('/api/skus/save', {changes:c}),
 };
 
@@ -2532,10 +2533,30 @@ const skuStartForLabel=(shipping,product,size,packs)=>{
 const caretToEnd=e=>{const end=e.target.value.length;e.target.setSelectionRange(end,end);};
 // What each part of a SKU can be, from the SharePoint lists (see skulists.py): a product's code is its group letter and
 // two digits, and its versions are listed as the product code with two more. Rows keep the list item's id and version tag.
+// Products and their versions come from the SKU list itself. A product (M01) and each of its versions (M0100) is an entry
+// of its own there, with a name and a note; every entry under a version adds the name it carries, so a version can go
+// by several. A product's unit is the one its SKUs' packaging is written in.
+const skuIsFull=code=>(code??'').includes('-');
 const skuRulesOf=tables=>{
   const byCode=(a,b)=>a.code.localeCompare(b.code);
+  const products=new Map(),versions=new Map();
+  const slot=(map,code)=>map.get(code)??map.set(code,{code,entry:null,names:new Map(),units:new Map()}).get(code);
+  const tally=(counts,key)=>{if(key)counts.set(key,(counts.get(key)||0)+1);};
+  for(const s of tables.skus){
+    const m=/^([A-Z]\d{2})(\d{2})?/.exec(s.code??'');
+    if(!m)continue;
+    const p=slot(products,m[1]),v=m[2]?slot(versions,m[0]):null,name=s.name?.trim();
+    if(s.code===m[1])p.entry=s;
+    if(v&&s.code===m[0])v.entry=s;
+    tally(p.names,name);
+    if(v)tally(v.names,name);
+    tally(p.units,/\s(kg|l)$/i.exec(s.packaging??'')?.[1].toLowerCase());
+  }
+  // Most used first.
+  const ranked=counts=>[...counts].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).map(([k])=>k);
   return {
-    products:[...tables.products].sort(byCode).map(p=>({...p,versions:tables.versions.filter(v=>v.code.length===5&&v.code.slice(0,3)===p.code).map(v=>({...v,code:v.code.slice(3)})).sort(byCode)})),
+    products:[...products.values()].sort(byCode).map(p=>({code:p.code,name:p.entry?.name||ranked(p.names)[0]||'',note:p.entry?.note??'',unit:ranked(p.units)[0]??'',
+      versions:[...versions.values()].filter(v=>v.code.startsWith(p.code)).sort(byCode).map(v=>({code:v.code.slice(3),name:v.entry?.name||ranked(v.names)[0]||'',note:v.entry?.note??'',names:ranked(v.names)}))})),
     packs:[...tables.packs].sort((a,b)=>(a.amount??0)-(b.amount??0)),
     languages:[...tables.languages].sort(byCode),
     brands:[...tables.brands].sort(byCode),
@@ -2544,7 +2565,7 @@ const skuRulesOf=tables=>{
 };
 const skuRow=(rules,table,code)=>(rules?.[table]??[]).find(r=>r.code===code);
 // Editor → SKU has a section for each list.
-const SKU_SECTIONS=[['products',tx('Products')],['packs',tx('Packs')],['languages',tx('Languages')],['brands',tx('Brands')],['endings',tx('Other endings')],['skus',tx('SKU list')]];
+const SKU_SECTIONS=[['packs',tx('Packs')],['languages',tx('Languages')],['brands',tx('Brands')],['endings',tx('Other endings')],['skus',tx('SKU list')]];
 const SKU_PART_LABEL={group:tx('Group'),product:tx('Product'),version:tx('Version'),pack:tx('Pack'),language:tx('Languages'),brand:tx('Brand'),ending:tx('Ending')};
 // A product's first letter is its group.
 const skuGroups=rules=>[...new Set((rules?.products??[]).map(p=>p.code?.[0]).filter(Boolean))].sort();
@@ -2599,8 +2620,9 @@ const skuChecks=(rules,raw,name)=>{
 };
 const SkuWarnings=({lines})=>lines.length?<div className="sku-warnings">{lines.map(l=><div key={l}>{l}</div>)}</div>:null;
 // The SKU list's Packaging, written as the Power App writes it: the pack's amount and the product's unit, "0.25 L".
-const skuPackaging=(rules,read)=>{
-  const pack=skuRow(rules,'packs',read.pack),unit=skuRow(rules,'products',read.group+read.product)?.unit;
+// A product with no SKUs yet has no unit to go by, so whoever makes its first one says which (unit).
+const skuPackaging=(rules,read,unit=skuRow(rules,'products',read.group+read.product)?.unit)=>{
+  const pack=skuRow(rules,'packs',read.pack);
   if(!pack||pack.amount==null||!unit)return '';
   return `${Number.isInteger(pack.amount)?pack.amount:+pack.amount.toFixed(3)} ${unit.toLowerCase()==='l'?'L':'kg'}`;
 };
@@ -3567,7 +3589,7 @@ function Editor({config,saveConfig,shipping,saveShipping,setShipping,reloadShipp
   useEffect(()=>{unsaved.current=dirty;},[dirty,unsaved]);
   const [tab,setTab]=useState('product');
   // The section open on each tab that has them, kept while moving between tabs.
-  const [openSection,setOpenSection]=useState({shipping:'items',sku:'products'});
+  const [openSection,setOpenSection]=useState({shipping:'items',sku:'packs'});
   const section=openSection[tab]??tab;
   const sections=EDITOR_TABS.find(([t])=>t===tab)[2];
   const lists=EDITOR_LISTS[section];
@@ -3598,7 +3620,7 @@ function Editor({config,saveConfig,shipping,saveShipping,setShipping,reloadShipp
         {['sheets','items','tables'].includes(section)&&!shipping?.error&&<ShippingTab section={section} draft={shipDraft} setDraft={setShipDraft} dirty={shipDirty} saveShipping={saveShipping} config={config}/>}
         {section==='safety'&&!shipping?.error&&<SafetyTab draft={safetyDraft} setDraft={setSafetyDraft} dirty={safetyDirty} config={config} shipping={shipping} setShipping={setShipping}/>}
         {tab==='languages'&&<LanguagesTab {...shared} files={files}/>}
-        {tab==='sku'&&<SkuGate sp={sp} skus={skus}>{data=>skuBase&&skuDraft&&<SkuEditor section={section} base={skuBase} draft={skuDraft} setDraft={setSkuDraft} data={data} skus={skus} shipping={shipping} config={config}/>}</SkuGate>}
+        {tab==='sku'&&<SkuGate sp={sp} skus={skus}>{data=>skuBase&&skuDraft&&<SkuEditor section={section} base={skuBase} draft={skuDraft} setDraft={setSkuDraft} data={data} skus={skus} config={config}/>}</SkuGate>}
       </div>
     </div>
   );
@@ -4908,10 +4930,10 @@ function CopySku({code}){
   return <button type="button" className="btn btn-ghost btn-sm sku-copy" title={tx('Copy {0}',code)} aria-label={tx('Copy {0}',code)} onClick={copy}>{done?<Icon.Check/>:<Icon.Copy size={13}/>}</button>;
 }
 // Why a SKU can't go on the list as it is: SharePoint would refuse its packaging. Empty if it can.
-const skuAddProblems=(rules,data,read)=>{
+const skuAddProblems=(rules,data,read,unit)=>{
   const product=skuRow(rules,'products',read.group+read.product);
-  const packaging=skuPackaging(rules,read);
-  if(product&&!product.unit)return [tx('{0} has no unit, so its packaging can\'t be worked out. Add the unit in Editor → SKU → Products.',product.name||product.code)];
+  const packaging=skuPackaging(rules,read,unit||product?.unit);
+  if(product&&!(unit||product.unit))return [tx('{0} has no SKUs yet to tell kg from L. Choose the unit in Create a SKU.',product.name||product.code)];
   if(packaging&&!data.packaging?.free&&!(data.packaging?.choices??[]).includes(packaging))return [tx('{0} isn\'t one of the SKU list\'s Packaging choices yet. Add it to the column\'s choices in SharePoint first.',packaging)];
   return [];
 };
@@ -4928,6 +4950,13 @@ function SkuPage({sp,skus,shipping,files,config}){
         skus.setData(d=>({...d,tables:{...d.tables,skus:[...d.tables.skus,r.sku]}}));
         return '';
       };
+      // A new product (with its first version) or version: the same, for the entries it makes.
+      const onAddRoot=async(code,name,note)=>{
+        const r=await api.addSkuRoot({code,name,note});
+        if(!r.ok)return txs(r.error)||tx('Could not save');
+        skus.setData(d=>({...d,tables:{...d.tables,skus:[...d.tables.skus,...r.rows]}}));
+        return '';
+      };
       return(
         <div className="page-fill">
           <div className="flex items-center gap-3 sku-tabs">
@@ -4937,20 +4966,21 @@ function SkuPage({sp,skus,shipping,files,config}){
             <button className="btn btn-ghost btn-sm ml-auto" disabled={skus.loading} title={tx('Read the lists again')} onClick={skus.load}>{skus.loading?<div className="spinner"/>:<Icon.Refresh/>}{tx('Reload')}</button>
           </div>
           <OfflineNote data={data} sp={sp}/>
-          <SkuPageBody mode={mode} data={data} readOnly={readOnly} shipping={shipping} files={files} config={config} onAdd={onAdd}/>
+          <SkuPageBody mode={mode} data={data} readOnly={readOnly} shipping={shipping} files={files} config={config} onAdd={onAdd} onAddRoot={onAddRoot}/>
         </div>
       );
     }}</SkuGate>
   );
 }
-function SkuPageBody({mode,data,readOnly,shipping,files,config,onAdd}){
+function SkuPageBody({mode,data,readOnly,shipping,files,config,onAdd,onAddRoot}){
   const rules=useMemo(()=>skuRulesOf(data.tables),[data.tables]);
-  const list=useMemo(()=>[...data.tables.skus].sort((a,b)=>a.code.localeCompare(b.code)),[data.tables.skus]);
+  // The SKUs themselves: the list's product and version entries only say what the codes mean.
+  const list=useMemo(()=>data.tables.skus.filter(s=>skuIsFull(s.code)).sort((a,b)=>a.code.localeCompare(b.code)),[data.tables.skus]);
   return(
     <>
       {/* Kept mounted, so going to Create and back doesn't lose a search. */}
       <div className="page-fill" style={mode==='find'?undefined:{display:'none'}}><SkuFind rules={rules} list={list} data={data} readOnly={readOnly} shipping={shipping} files={files} config={config} onAdd={onAdd}/></div>
-      <div className="page-fill" style={mode==='create'?undefined:{display:'none'}}><SkuCreate rules={rules} list={list} data={data} readOnly={readOnly} shipping={shipping} files={files} onAdd={onAdd}/></div>
+      <div className="page-fill" style={mode==='create'?undefined:{display:'none'}}><SkuCreate rules={rules} list={list} data={data} readOnly={readOnly} shipping={shipping} files={files} onAdd={onAdd} onAddRoot={onAddRoot}/></div>
     </>
   );
 }
@@ -5006,9 +5036,10 @@ function SkuFind({rules,list,data,readOnly,shipping,files,config,onAdd}){
   const clearAll=()=>{setFilters({product:[],language:[],pack:[],brand:[]});setSearch('');};
   // A whole SKU searched for that isn't on the list: what it would mean, and adding it if the rules know all of it.
   const typed=deferred.trim().toUpperCase();
-  const pasted=/^[A-Z]\d{4}/.test(typed)&&!list.some(s=>s.code===typed)?skuRead(rules,typed):null;
+  const pasted=/^[A-Z]\d{4}/.test(typed)&&!data.tables.skus.some(s=>s.code===typed)?skuRead(rules,typed):null;
   const showPasted=pasted&&(pasted.complete||!shown.length);
-  const pastedName=pasted?skuRow(rules,'products',pasted.group+pasted.product)?.name??'':'';
+  const pastedProduct=pasted?skuRow(rules,'products',pasted.group+pasted.product):null;
+  const pastedName=pastedProduct?.versions.find(v=>v.code===pasted.version)?.name||pastedProduct?.name||'';
   const blocked=pasted?skuAddProblems(rules,data,pasted):[];
   const canAdd=!readOnly&&showPasted&&pasted.complete&&!skuUnknown(rules,typed).length&&!blocked.length&&!!pastedName;
   const add=async()=>{setAddError(await onAdd(typed,pastedName,skuPackaging(rules,pasted)));};
@@ -5086,33 +5117,95 @@ function SkuFind({rules,list,data,readOnly,shipping,files,config,onAdd}){
   );
 }
 
-// Every part is chosen by the person making it, from what the rules have. A product with one version has nothing to choose.
-function SkuCreate({rules,list,data,readOnly,shipping,files,onAdd}){
-  const [product,setProduct]=useState('');
-  const [version,setVersion]=useState('');
+// The code a new product (base is a letter: M → M22) or version (base is a product: M01 → M0103) gets: the next after the
+// highest the SKU list has, whether that is an entry of its own or only part of a SKU's code. Products start at 01, versions at 00.
+const skuNextCode=(rules,base)=>{
+  const taken=base.length===1?(rules.products??[]).filter(p=>p.code[0]===base).map(p=>+p.code.slice(1)):(skuRow(rules,'products',base)?.versions??[]).map(v=>+v.code);
+  const next=Math.max(base.length===1?0:-1,...taken)+1;
+  return next>99?'':base+String(next).padStart(2,'0');
+};
+function SkuNewRoot({kind,rules,start,readOnly,onAddRoot,onMade,onCancel}){
+  const groups=skuGroups(rules);
+  const [base,setBase]=useState(kind==='product'?(start[0]||groups[0]||''):start.slice(0,3));
+  const nameOf=b=>kind==='version'?skuRow(rules,'products',b)?.name??'':'';
+  const [name,setName]=useState(nameOf(base));
+  const [note,setNote]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const code=base?skuNextCode(rules,base):'';
+  // A version's name starts as its product's, until someone types their own.
+  const pickBase=b=>{
+    if(!name.trim()||name===nameOf(base))setName(nameOf(b));
+    setBase(b);setError('');
+  };
+  const make=async()=>{
+    setBusy(true);
+    const problem=await onAddRoot(code,name.trim(),note.trim());
+    setBusy(false);
+    if(problem)setError(problem);
+    else onMade(`${kind==='product'?code+'00':code}\t${name.trim()}`);
+  };
+  return(
+    <div className="card-flat sku-result">
+      <div className="hint">{kind==='product'?tx('A new product gets the next number after the highest with its letter, and its first version, 00, comes with it.'):tx('A new version gets the next number after the product\'s highest.')}</div>
+      <div className="ship-form-grid">
+        <div className="field">
+          <label htmlFor="sku-root-base">{kind==='product'?tx('Letter'):tx('Product')}</label>
+          <SearchSelect id="sku-root-base" value={base} onChange={pickBase}>
+            <option value="">{tx('Choose…')}</option>
+            {kind==='product'?groups.map(g=><option key={g} value={g}>{g}</option>)
+              :groups.map(g=><optgroup key={g} label={g}>{(rules.products??[]).filter(p=>p.code[0]===g).map(p=><option key={p.code} value={p.code}>{p.code} · {p.name}</option>)}</optgroup>)}
+          </SearchSelect>
+        </div>
+        <div className="field">
+          <label htmlFor="sku-root-name">{tx('Name on the list')}</label>
+          <input id="sku-root-name" className="input" type="text" autoComplete="off" value={name} onChange={e=>{setName(e.target.value);setError('');}}/>
+        </div>
+        <div className="field">
+          <label htmlFor="sku-root-note">{tx('Note')}</label>
+          <input id="sku-root-note" className="input" type="text" autoComplete="off" placeholder={kind==='product'?'':tx('What changed')} value={note} onChange={e=>setNote(e.target.value)}/>
+        </div>
+      </div>
+      <div className="sku-pasted-head">
+        <span className="mono sku-new-code">{code?(kind==='product'?`${code} · ${code}00`:code):'–'}</span>
+        {base&&!code&&<span className="sku-warnings">{tx('{0} has no free number left.',base)}</span>}
+        <button className="btn btn-ghost btn-sm ml-auto" onClick={onCancel}>{tx('Cancel')}</button>
+        <button className="btn btn-primary btn-sm" disabled={readOnly||busy||!code||!name.trim()} onClick={make}>{busy?<div className="spinner"/>:null}{kind==='product'?tx('Add the product'):tx('Add the version')}</button>
+      </div>
+      {error&&<div className="alert alert-error" style={{marginTop:'var(--space-2)'}}>{error}</div>}
+    </div>
+  );
+}
+
+// A SKU is made from a product version as the SKU list has it, under one of the names it goes by there (or a new one),
+// and the rest of its parts from the rules. Every part is chosen by the person making it.
+function SkuCreate({rules,list,data,readOnly,shipping,files,onAdd,onAddRoot}){
+  const [pick,setPick]=useState('');     // "M0201\tExpert": a version and the name picked with it
   const [pack,setPack]=useState('');
   const [language,setLanguage]=useState('');
   const [brand,setBrand]=useState('');
   const [name,setName]=useState('');
+  const [unit,setUnit]=useState('');
+  const [making,setMaking]=useState(null);   // 'product' or 'version' while one is being added
   const [added,setAdded]=useState('');
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
+  const [picked,pickedName='']=pick.split('\t');
+  const product=picked.slice(0,3),version=picked.slice(3);
   const productRow=skuRow(rules,'products',product);
-  const versions=productRow?.versions??[];
   const ending=skuRow(rules,'endings',language);
-  // The name starts as the product's, as on the list, until someone types their own.
-  const pickProduct=code=>{
-    const row=skuRow(rules,'products',code),found=row?.versions??[];
-    if(!name.trim()||name===productRow?.name)setName(row?.name??'');
-    setProduct(code);setVersion(found.length===1?found[0].code:'');
+  // The name starts as the one picked, until someone types their own.
+  const choose=value=>{
+    if(!name.trim()||name===pickedName)setName(value.split('\t')[1]??'');
+    setPick(value);setAdded('');setError('');
   };
   const parts=skuParts(rules,{group:product[0]??'',product:product.slice(1),version,pack,tail:ending?.code??'',language:ending?'':language,brand:ending?'':brand});
-  const ready=product&&version&&pack&&(ending||(language&&brand));
-  const code=ready?`${product}${version}${pack}-${ending?ending.code:language+brand}`:'';
+  const ready=picked&&pack&&(ending||(language&&brand));
+  const code=ready?`${picked}${pack}-${ending?ending.code:language+brand}`:'';
   const read=code?skuRead(rules,code):null;
-  const packaging=read?skuPackaging(rules,read):'';
+  const packaging=read?skuPackaging(rules,read,productRow?.unit||unit):'';
   const same=code&&list.find(s=>s.code===code);
-  const blocked=read?skuAddProblems(rules,data,read):[];
+  const blocked=read?skuAddProblems(rules,data,read,unit):[];
   const used=product?skuUsedBy(shipping,product):[];
   const select=(id,label,value,onChange,children,disabled)=>(
     <div className="field">
@@ -5130,21 +5223,32 @@ function SkuCreate({rules,list,data,readOnly,shipping,files,onAdd}){
     setError(problem);
     if(!problem)setAdded(code);
   };
-  if(!(rules.products??[]).length)return <div className="empty-state" style={{padding:'var(--space-8) var(--space-5)'}}><p>{tx('There are no SKU rules yet')}</p><div className="hint">{tx('Add the building blocks in Editor → SKU.')}</div></div>;
+  if(!(rules.products??[]).length)return <div className="empty-state" style={{padding:'var(--space-8) var(--space-5)'}}><p>{tx('There are no products on the SKU list yet')}</p><div className="hint">{tx('A product (M01) and each of its versions (M0100) are entries of their own on the SKU list.')}</div></div>;
   return(
     <div className="scroll-y sku-create">
+      <div className="flex items-center gap-3" style={{flexWrap:'wrap'}}>
+        <div className="hint">{tx('Choose a product version as the SKU list has it, then the rest. Another language code or brand is added in Editor → SKU first.')}</div>
+        <span className="ml-auto flex gap-2">
+          {[['product',tx('+ New product')],['version',tx('+ New version')]].map(([k,l])=>(
+            <button key={k} className={'btn btn-sm '+(making===k?'btn-primary':'btn-ghost')} disabled={readOnly} aria-pressed={making===k} onClick={()=>setMaking(making===k?null:k)}>{l}</button>
+          ))}
+        </span>
+      </div>
+      {making&&<SkuNewRoot key={making} kind={making} rules={rules} start={picked} readOnly={readOnly} onAddRoot={onAddRoot} onCancel={()=>setMaking(null)} onMade={value=>{setMaking(null);choose(value);}}/>}
       <div className="card-flat">
-        <div className="hint">{tx('Choose each part from the rules. Anything new, like another language code or brand, is added in Editor → SKU first.')}</div>
         <div className="ship-form-grid">
-          {select('sku-new-product',tx('Product'),product,pickProduct,skuGroups(rules).map(g=>(
-            <optgroup key={g} label={g}>
-              {(rules.products??[]).filter(p=>p.code[0]===g).map(p=><option key={p.code} value={p.code}>{p.code} · {p.name}</option>)}
-            </optgroup>
-          )))}
           <div>
-            {select('sku-new-version',tx('Version'),version,setVersion,versions.map(v=><option key={v.code} value={v.code}>{v.code}{v.note?` · ${v.note}`:v.code==='00'?` · ${tx('Original')}`:''}</option>),!product)}
+            {select('sku-new-product',tx('Product version'),pick,choose,skuGroups(rules).map(g=>(
+              <optgroup key={g} label={g}>
+                {(rules.products??[]).filter(p=>p.code[0]===g).flatMap(p=>p.versions.flatMap(v=>(v.names.length?v.names:[v.name||p.name]).map(n=>{
+                  const value=`${p.code}${v.code}\t${n}`;
+                  return <option key={value} value={value}>{`${p.code}${v.code} · ${n}${v.note?` · ${v.note}`:''}`}</option>;
+                })))}
+              </optgroup>
+            )))}
             {used.length>0&&<div className="hint">{tx('In shipping: {0}',used.join(', '))}</div>}
           </div>
+          {product&&productRow&&!productRow.unit&&select('sku-new-unit',tx('Unit'),unit,setUnit,<><option value="kg">kg</option><option value="l">L</option></>)}
           {select('sku-new-pack',tx('Pack'),pack,setPack,(rules.packs??[]).map(k=><option key={k.code} value={k.code}>{k.code} · {tx('{0} kg or L',fmtNum(k.amount,3))}</option>))}
           {select('sku-new-language',tx('Languages'),language,setLanguage,<>
             <optgroup label={tx('Languages')}>{(rules.languages??[]).map(l=><option key={l.code} value={l.code}>{l.code} · {l.name}</option>)}</optgroup>
@@ -5187,38 +5291,34 @@ function SkuCreate({rules,list,data,readOnly,shipping,files,onAdd}){
 // What each part of a SKU can be, and the SKUs issued so far, each its own SharePoint list. Saving sends only what
 // changed, item by item; SharePoint refuses an item someone else changed meanwhile, and removed items go to its recycle bin.
 const SKU_SECTION_HINTS={
-  products:tx('A group letter and two digits. Open the versions to see what changed: 00 is the original, 01 the first change, and so on. The unit gives a new SKU its packaging.'),
   packs:tx('One code per amount, the same for kg and L.'),
   languages:tx('Two characters. A code starting with a number says how many languages the label has; the letter after it is only a free one. Link the label languages it means.'),
   brands:tx('What comes after the language code: the standard label, a distributor, or the same product under another name.'),
   endings:tx('Written after the dash in place of a language code and brand.'),
-  skus:tx('Every SKU issued so far. Correct a name or remove one here; new ones are made on the SKU page.'),
+  skus:tx('Every SKU issued so far, and the products (M01) and versions (M0100) they are made from. Correct a name or note, or remove one here; new ones are made on the SKU page.'),
 };
 const SKU_KINDS=[['standard',tx('Standard label')],['name',tx('Another name')],['distributor',tx('Distributor')]];
 const SKU_CODE_SHAPE={
-  products:[/^[A-Z]\d{2}$/,tx('a letter and two digits, like P04')],
   packs:[/^[A-Z]\d{1,2}$/,tx('a letter and one or two digits, like M5')],
   languages:[/^[A-Z0-9]{2}$/,tx('two letters or digits, like 3B')],
   brands:[/^[A-Z0-9]{1,4}$/,tx('one to four letters or digits, like SU')],
   endings:[/^[A-Z0-9]{3,8}$/,tx('three to eight letters or digits')],
 };
 const SKU_BLANK={
-  products:group=>({code:group,name:'',unit:'',note:'',versions:[{key:newId('v'),code:'00',note:''}]}),
   packs:()=>({code:'',amount:null}),
   languages:()=>({code:'',name:'',labels:[],note:''}),
   brands:()=>({code:'',name:'',kind:'distributor',product:'',note:''}),
   endings:()=>({code:'',name:'',note:''}),
 };
 // What each list stores of a row, as skulists.py reads it back: blank text is '', no labels is [].
-const SKU_FIELDS={products:['code','name','unit','note'],versions:['code','note'],packs:['code','amount'],languages:['code','name','labels','note'],
-  brands:['code','name','kind','product','note'],endings:['code','name','note'],skus:['code','name']};
+const SKU_FIELDS={packs:['code','amount'],languages:['code','name','labels','note'],
+  brands:['code','name','kind','product','note'],endings:['code','name','note'],skus:['code','name','note']};
 const skuFieldsOf=(table,r)=>Object.fromEntries(SKU_FIELDS[table].map(k=>[k,r?.[k]??(k==='labels'?[]:k==='amount'?null:'')]));
 const skuDraftOf=tables=>({...skuRulesOf(tables),skus:[...tables.skus].sort((a,b)=>a.code.localeCompare(b.code))});
-const skuVersionsOf=products=>products.flatMap(p=>(p.versions??[]).map(v=>({...v,code:p.code+v.code})));
 const skuRowKey=r=>r.id??r.key;
-// What saving sends, in an order SharePoint can take: a new product before its versions, a product's versions gone before it.
+// What saving sends, in an order SharePoint can take: the parts before the SKUs made of them, the SKUs gone before their parts.
 const skuChanges=(base,draft)=>{
-  const order=['products','packs','languages','brands','endings','versions','skus'];
+  const order=['packs','languages','brands','endings','skus'];
   const adds=[],updates=[],removes=[];
   const diff=(table,before,after)=>{
     const was=new Map(before.map(r=>[r.id,r]));
@@ -5229,8 +5329,7 @@ const skuChanges=(base,draft)=>{
     }
     for(const r of before)if(!after.some(a=>a.id===r.id))removes.push({table,op:'remove',id:r.id,etag:r.etag,row:skuFieldsOf(table,r)});
   };
-  for(const t of ['products','packs','languages','brands','endings','skus'])diff(t,base[t],draft[t]);
-  diff('versions',skuVersionsOf(base.products),skuVersionsOf(draft.products));
+  for(const t of order)diff(t,base[t],draft[t]);
   const rank=c=>order.indexOf(c.table);
   return [...adds.sort((a,b)=>rank(a)-rank(b)),...updates.sort((a,b)=>rank(a)-rank(b)),...removes.sort((a,b)=>rank(b)-rank(a))];
 };
@@ -5240,7 +5339,7 @@ const skuDraftProblem=(base,draft)=>{
   for(const [table,title] of SKU_SECTIONS){
     const rows=draft[table]??[],was=new Map((base[table]??[]).map(r=>[r.id,r]));
     for(const r of rows){
-      if(r.id!=null&&sameData(skuFieldsOf(table,r),skuFieldsOf(table,was.get(r.id)))&&sameData(r.versions??[],was.get(r.id)?.versions??[]))continue;
+      if(r.id!=null&&sameData(skuFieldsOf(table,r),skuFieldsOf(table,was.get(r.id))))continue;
       if(table==='skus'){
         if(!r.name?.trim())return tx('{0}: {1} needs a name.',title,r.code);
         continue;
@@ -5250,21 +5349,22 @@ const skuDraftProblem=(base,draft)=>{
       if(skuCodeTwice(rows,r.code))return tx('{0}: {1} is there twice.',title,r.code);
       if(table==='packs'?!(r.amount>0):!r.name?.trim())return table==='packs'?tx('{0}: {1} needs an amount.',title,r.code):tx('{0}: {1} needs a name.',title,r.code);
       if(table==='packs'&&rows.some(o=>o!==r&&o.amount===r.amount))return tx('{0}: {1} and another code have the same amount.',title,r.code);
-      for(const v of r.versions??[]){
-        if(v.id==null&&!/^\d{2}$/.test(v.code??''))return tx('{0}: a version is two digits, like 01.',r.code);
-        if(skuCodeTwice(r.versions,v.code))return tx('{0}: version {1} is there twice.',r.code,v.code);
-      }
     }
   }
   return null;
 };
-// How many SKUs on the list use each code, so a code in use can't be removed from under them.
+// How many SKUs on the list use each code, so a code in use can't be removed from under them. A product or version entry
+// counts the entries under it.
 const skuUsage=(rules,list)=>{
-  const n={products:{},versions:{},packs:{},languages:{},brands:{},endings:{}};
+  const n={packs:{},languages:{},brands:{},endings:{},skus:{}};
   const count=(t,c)=>{if(c)n[t][c]=(n[t][c]||0)+1;};
   for(const s of list){
+    const m=/^([A-Z]\d{2})(\d{2})?/.exec(s.code??'');
+    if(m&&s.code!==m[1])count('skus',m[1]);
+    if(m?.[2]&&s.code!==m[0])count('skus',m[0]);
+    if(!skuIsFull(s.code))continue;
     const r=skuRead(rules,s.code);
-    count('products',r.group+r.product);count('versions',r.group+r.product+r.version);count('packs',r.pack);
+    count('packs',r.pack);
     const ending=r.part('ending');
     if(ending)count('endings',ending.code);
     else{count('languages',r.part('language')?.code);count('brands',r.part('brand')?.code);}
@@ -5284,38 +5384,14 @@ const skuLanguageChecks=(row,rows)=>{
 };
 const LockedCode=({code})=><span className="mono sku-locked" title={tx('A saved code isn\'t changed, since SKUs are made from it.')}>{code}</span>;
 
-function SkuVersions({product,used,onChange}){
-  const versions=product.versions??[];
-  const next=String(Math.max(-1,...versions.map(v=>+v.code||0))+1).padStart(2,'0');
-  const set=(i,change)=>onChange(versions.map((v,j)=>j===i?{...v,...change}:v));
-  return(
-    <div className="sku-versions">
-      {versions.map((v,i)=>{
-        const n=used[product.code+v.code]||0;
-        return(
-          <div key={skuRowKey(v)} className="sku-version">
-            {v.id!=null?<LockedCode code={v.code}/>:<input className={'input mono sku-code'+(skuCodeTwice(versions,v.code)?' invalid':'')} aria-label={tx('Version')} maxLength={2} value={v.code} onChange={e=>set(i,{code:e.target.value.replace(/\D/g,'')})}/>}
-            <input className="input" aria-label={tx('What changed in version {0}',v.code)} placeholder={v.code==='00'?tx('Original'):tx('What changed')} value={v.note??''} onChange={e=>set(i,{note:e.target.value})}/>
-            {n?<span className="mono muted ship-used" title={txn(n,'Used by {0} SKU, so it can\'t be removed','Used by {0} SKUs, so it can\'t be removed')}>{n}</span>
-              :<button className="ship-remove" aria-label={tx('Remove version {0}',v.code)} onClick={()=>onChange(versions.filter((_,j)=>j!==i))}><Icon.Close size={12}/></button>}
-          </div>
-        );
-      })}
-      <button className="btn btn-ghost btn-sm" onClick={()=>onChange([...versions,{key:newId('v'),code:next,note:''}])}>{tx('+ Add version')}</button>
-    </div>
-  );
-}
-
-function SkuEditor({section,base,draft,setDraft,data,skus,shipping,config}){
-  const [group,setGroup]=useState('');
+function SkuEditor({section,base,draft,setDraft,data,skus,config}){
   const [search,setSearch]=useState('');
   const deferredSearch=useDeferredValue(search);
-  const [openKey,setOpenKey]=useState(null);
   const [newKey,setNewKey]=useState(null);
   const [saved,setSaved]=useState(false);
   const [saving,setSaving]=useState(false);
   const [error,setError]=useState('');
-  const [pageSize,showMore]=usePageSize(JSON.stringify([section,group,deferredSearch]));
+  const [pageSize,showMore]=usePageSize(JSON.stringify([section,deferredSearch]));
   const {list:languageList,names:languageNames}=useLanguages(config);
   const languageOptions=useMemo(()=>languageList.map(l=>({value:l.code,label:`${l.code} ${languageNames[l.code]}`})).sort((a,b)=>a.label.localeCompare(b.label)),[languageList,languageNames]);
   const productNames=useMemo(()=>(config?.products??[]).map(p=>p.name).sort((a,b)=>a.localeCompare(b)),[config]);
@@ -5327,13 +5403,13 @@ function SkuEditor({section,base,draft,setDraft,data,skus,shipping,config}){
   const update=(key,change)=>setRows(rows.map(r=>skuRowKey(r)===key?{...r,...change}:r));
   const add=()=>{
     const key=newId('sku');
-    setRows([{key,...SKU_BLANK[section](group)},...rows]);
-    setNewKey(key);setSearch('');setOpenKey(null);
+    setRows([{key,...SKU_BLANK[section]()},...rows]);
+    setNewKey(key);setSearch('');
   };
-  const shown=rows.filter(r=>(section!=='products'||!group||r.code.startsWith(group))&&matchesSearch(`${r.code} ${r.name??''} ${r.note??''} ${r.product??''} ${r.packaging??''} ${(r.labels??[]).join(' ')}`,deferredSearch));
+  const shown=rows.filter(r=>matchesSearch(`${r.code} ${r.name??''} ${r.note??''} ${r.product??''} ${r.packaging??''} ${(r.labels??[]).join(' ')}`,deferredSearch));
   const changes=useMemo(()=>skuChanges(base,draft),[base,draft]);
   const problem=skuDraftProblem(base,draft);
-  const listName=data.names?.[section==='products'?'products':section]??'';
+  const listName=data.names?.[section]??'';
   const save=async()=>{
     const removes=changes.filter(c=>c.op==='remove');
     if(removes.length&&!window.confirm(txn(removes.length,
@@ -5349,17 +5425,6 @@ function SkuEditor({section,base,draft,setDraft,data,skus,shipping,config}){
   };
   const textCell=(r,key,label)=><input className="input" aria-label={label} disabled={readOnly} value={r[key]??''} onChange={e=>update(skuRowKey(r),{[key]:e.target.value})}/>;
   const columns={
-    products:[
-      [tx('Name'),r=>textCell(r,'name',tx('Name'))],
-      [tx('Unit'),r=>(
-        <SearchSelect aria-label={tx('Unit')} disabled={readOnly} value={r.unit??''} onChange={v=>update(skuRowKey(r),{unit:v})}>
-          <option value="">–</option><option value="L">L</option><option value="kg">kg</option>
-        </SearchSelect>
-      )],
-      [tx('Versions'),r=><button type="button" className="sku-versions-toggle mono" aria-expanded={openKey===skuRowKey(r)} onClick={()=>setOpenKey(openKey===skuRowKey(r)?null:skuRowKey(r))}>{(r.versions??[]).map(v=>v.code).join(' ')||'–'}<Icon.Chevron size={12}/></button>],
-      [tx('Note'),r=>textCell(r,'note',tx('Note'))],
-      [tx('In shipping'),r=><span className="hint">{skuUsedBy(shipping,r.code).join(', ')||'–'}</span>],
-    ],
     packs:[[tx('Amount (kg or L)'),r=><NumInput className="ship-num" aria-label={tx('Amount (kg or L)')} disabled={readOnly} value={r.amount??null} onChange={v=>update(skuRowKey(r),{amount:v})}/>]],
     languages:[
       [tx('Means'),r=>textCell(r,'name',tx('Means'))],
@@ -5388,28 +5453,22 @@ function SkuEditor({section,base,draft,setDraft,data,skus,shipping,config}){
     ],
     endings:[[tx('Name'),r=>textCell(r,'name',tx('Name'))],[tx('Note'),r=>textCell(r,'note',tx('Note'))]],
     skus:[
-      [tx('Name'),r=><>{textCell(r,'name',tx('Name'))}<SkuWarnings lines={skuUnknown(base,r.code)}/></>],
+      [tx('Name'),r=><>{textCell(r,'name',tx('Name'))}{skuIsFull(r.code)&&<SkuWarnings lines={skuUnknown(base,r.code)}/>}</>],
+      [tx('Note'),r=>textCell(r,'note',tx('Note'))],
       [tx('Packaging'),r=><span className="nowrap">{r.packaging||'–'}</span>],
     ],
   }[section];
-  // A code SKUs are made of can't be pulled from under them, nor a product the shipping data leans on.
-  const usedCount=r=>r.id==null?0:isList?0:section==='products'?(used.products[r.code]||0)+skuUsedBy(shipping,r.code).length:(used[section]?.[r.code]||0);
+  // A code SKUs are made of can't be pulled from under them.
+  const usedCount=r=>r.id==null?0:(used[section]?.[r.code]||0);
   return(
     <div className="page-fill">
       <div className="fb sku-bar">
         <div className="fb-row">
           <SearchBox value={search} onChange={setSearch} label={tx('Search {0}',SKU_SECTIONS.find(([t])=>t===section)[1])}/>
-          {section==='products'&&(
-            <div className="seg" role="group" aria-label={tx('Group')}>
-              {[['',tx('All')],...skuGroups(base).map(g=>[g,g])].map(([code,name])=>(
-                <button key={code} type="button" aria-pressed={group===code} className={'seg-btn'+(group===code?' on':'')} onClick={()=>setGroup(code)}>{name}</button>
-              ))}
-            </div>
-          )}
           <span className="fb-total">{tx('{0} of {1}',shown.length,rows.length)}</span>
           {!isList&&<button className="btn btn-ghost btn-sm ml-auto" disabled={readOnly} onClick={add}>{tx('+ Add row')}</button>}
         </div>
-        <div className="hint sku-tab-hint">{SKU_SECTION_HINTS[section]} {tx('Saved in SharePoint, in {0}.',isList?data.names?.skus:section==='products'?`${data.names?.products}, ${data.names?.versions}`:listName)}</div>
+        <div className="hint sku-tab-hint">{SKU_SECTION_HINTS[section]} {tx('Saved in SharePoint, in {0}.',listName)}</div>
       </div>
       <div className="card table-scroll ship-table-fit sku-table">
         <table className="table dense sku-rows">
@@ -5429,7 +5488,6 @@ function SkuEditor({section,base,draft,setDraft,data,skus,shipping,config}){
                         :<button className="ship-remove" disabled={readOnly} aria-label={tx('Remove {0}',r.code||tx('row'))} onClick={()=>setRows(rows.filter(x=>skuRowKey(x)!==key))}><Icon.Close size={12}/></button>}
                     </td>
                   </tr>
-                  {section==='products'&&openKey===key&&<tr className="ship-open-row"><td colSpan={columns.length+2}><SkuVersions product={r} used={used.versions} onChange={versions=>update(key,{versions})}/></td></tr>}
                 </Fragment>
               );
             })}

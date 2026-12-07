@@ -5,7 +5,10 @@ renaming a list in SharePoint doesn't lose it.
 
 Codes are the lists' titles, except on the SKU list, where the title is the name and the code has its own
 column. A saved code is never changed from here, the same as in the Power App: what a code means can
-change, but the code itself stays, since SKUs are made from it."""
+change, but the code itself stays, since SKUs are made from it.
+
+Products and their versions are on the SKU list too, as entries of their own: M01 is a product, M0100 its first
+version. They aren't SKUs, so they aren't active; every SKU made here is."""
 import re
 from concurrent.futures import ThreadPoolExecutor
 
@@ -13,15 +16,15 @@ from sharepoint import Lists, SharePointError, Table, read_cached
 
 # Each list's columns by their SharePoint names: (column, key, kind), kinds as in sharepoint.KINDS.
 TABLES = {
-    "products":  [("Title", "code", "trim"), ("Product name", "name", "trim"), ("Unit", "unit", "trim"), ("Note", "note", "trim")],
-    "versions":  [("Title", "code", "trim"), ("Note", "note", "trim")],
     "packs":     [("Title", "code", "trim"), ("Amount", "amount", "number")],
     "languages": [("Title", "code", "trim"), ("Language name", "name", "trim"), ("Label languages", "labels", "codes"), ("Note", "note", "trim")],
     "brands":    [("Title", "code", "trim"), ("Brand name", "name", "trim"), ("Kind", "kind", "trim"), ("Stands for", "product", "trim"), ("Note", "note", "trim")],
     "endings":   [("Title", "code", "trim"), ("Ending name", "name", "trim"), ("Note", "note", "trim")],
-    "skus":      [("Title", "name", "trim"), ("SKU Code", "code", "trim"), ("Packaging", "packaging", "trim")],
+    "skus":      [("Title", "name", "trim"), ("SKU Code", "code", "trim"), ("Packaging", "packaging", "trim"), ("Note", "note", "trim"),
+                  ("Active", "active", "bool")],
 }
 CODE_SHAPE = re.compile(r"^[A-Z0-9-]{1,20}$")
+ROOT_SHAPE = re.compile(r"^[A-Z]\d{2}(\d{2})?$")       # a product (M22) or a version (M0103)
 
 def settings_problem(settings):
     """What is missing from sharepoint.json, or None."""
@@ -85,7 +88,26 @@ def add_sku(settings, code, name, packaging):
     pack = _packaging(t)
     if packaging and not pack["free"] and packaging not in pack["choices"]:
         raise SharePointError(f"{packaging} isn't one of the Packaging choices yet. Add it to the column's choices in SharePoint first.")
-    return _row(t, t.sp.add(t.id, t.values({"code": code, "name": name, "packaging": packaging or None})))
+    return _row(t, t.sp.add(t.id, t.values({"code": code, "name": name, "packaging": packaging or None, "active": True})))
+
+def add_root(settings, code, name, note=""):
+    """A new product (M22, made with its first version, M2200) or version of a product (M0103) on the SKU list. The page
+    numbers it; here it is only checked against the list as it is now, so two people can't both make the same one."""
+    code = (code or "").strip().upper()
+    if not ROOT_SHAPE.match(code):
+        raise SharePointError(f"\"{code}\" isn't a product or version code")
+    if not name:
+        raise SharePointError("The new product or version needs a name")
+    t = _table(Lists(settings), settings, "skus")
+    codes = _codes_now(t)
+    new = [code, code + "00"] if len(code) == 3 else [code]
+    taken = [c for c in codes if c.startswith(code)] if len(code) == 3 else [c for c in new if c in codes]
+    if taken:
+        raise SharePointError(f"{code} is already on the SKU list")
+    if len(code) == 5 and not any(c.startswith(code[:3]) for c in codes):
+        raise SharePointError(f"{code[:3]} isn't on the SKU list")
+    return [_row(t, t.sp.add(t.id, t.values({"code": c, "name": name, "note": note if c == code else "", "active": False})))
+            for c in new]
 
 def save(settings, changes):
     """Changes from Editor → SKU, in order: {table, op: add|update|remove, id, etag, row}. Each is sent on its

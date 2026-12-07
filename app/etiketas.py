@@ -2253,7 +2253,7 @@ class Handler(BaseHTTPRequestHandler):
         with _WRITE_LOCK:
             getattr(self, handler)(body)
 
-    SHAREPOINT_ROUTES = {"/api/sharepoint/sign_in", "/api/sharepoint/sign_out", "/api/skus/add", "/api/skus/save",
+    SHAREPOINT_ROUTES = {"/api/sharepoint/sign_in", "/api/sharepoint/sign_out", "/api/skus/add", "/api/skus/root", "/api/skus/save",
                          "/api/shipping/save", "/api/safety/save", "/api/publish", "/api/unpublish", "/api/libraries/sync"}
 
     POST_ROUTES = {
@@ -2266,6 +2266,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/sharepoint/sign_in":   "api_sharepoint_sign_in",
         "/api/sharepoint/sign_out":  "api_sharepoint_sign_out",
         "/api/skus/add":             "api_skus_add",
+        "/api/skus/root":            "api_skus_root",
         "/api/skus/save":            "api_skus_save",
         "/api/update/install":       "api_update_install",
         "/api/find_template":        "api_find_template",
@@ -2333,6 +2334,11 @@ class Handler(BaseHTTPRequestHandler):
     def api_skus_add(self, body):
         settings = sharepoint_settings()
         return {"sku": skulists.add_sku(settings, body.get("code"), (body.get("name") or "").strip(), body.get("packaging"))}
+
+    @_ok_json
+    def api_skus_root(self, body):
+        settings = sharepoint_settings()
+        return {"rows": skulists.add_root(settings, body.get("code"), (body.get("name") or "").strip(), (body.get("note") or "").strip())}
 
     @_ok_json
     def api_skus_save(self, body):

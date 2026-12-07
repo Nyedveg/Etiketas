@@ -60,6 +60,8 @@
     [/^Could not read (.+) or (.+)$/, 'Could not read {0} or {1}'],
     [/^There is no mockup picture for (.+) yet\.$/, 'There is no mockup picture for {0} yet.'],
     [/^(.+) is already on the SKU list$/, '{0} is already on the SKU list'],
+    [/^(.+) isn't on the SKU list$/, "{0} isn't on the SKU list"],
+    [/^"(.*)" isn't a product or version code$/, '"{0}" isn\'t a product or version code'],
     [/^(.+) is already on (.+)$/, '{0} is already on {1}'],
     [/^(.+) isn't one of the Packaging choices yet\. Add it to the column's choices in SharePoint first\.$/, "{0} isn't one of the Packaging choices yet. Add it to the column's choices in SharePoint first."],
     [/^SharePoint can't be reached: (.+)$/, "SharePoint can't be reached: {0}"],
