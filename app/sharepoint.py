@@ -1,7 +1,7 @@
 """Signing in to Microsoft, and reading and writing SharePoint lists.
 
-Which site, which app registration and which lists come from sharepoint.json in the shared labels
-folder, not from here: the repo is public. Each person signs in with their own account, so the lists
+Which site, which app registration and which lists come from sharepoint.json in the shared
+Configurations folder, not from here: the repo is public. Each person signs in with their own account, so the lists
 answer to that person's own SharePoint rights. The sign-in is kept on this PC, encrypted for this
 Windows user, and isn't asked for again until Microsoft lets it run out.
 

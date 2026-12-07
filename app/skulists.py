@@ -1,6 +1,6 @@
 """The SKU lists on SharePoint: what each part of a SKU can be, and the SKUs issued so far.
 
-Which lists, on which site, is in sharepoint.json in the shared labels folder, by each list's id, so
+Which lists, on which site, is in sharepoint.json in the shared Configurations folder, by each list's id, so
 renaming a list in SharePoint doesn't lose it.
 
 Codes are the lists' titles, except on the SKU list, where the title is the name and the code has its own

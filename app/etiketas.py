@@ -5,7 +5,7 @@ Run with:  python app/etiketas.py   (or double-click Etiketas.vbs / Start_Etiket
 Opens at:  http://127.0.0.1:7842
 """
 
-import ctypes, io, json, mimetypes, os, re, shutil, socket, stat, sys, tempfile, threading, time, traceback, webbrowser, subprocess, urllib.request, zipfile
+import ctypes, io, json, mimetypes, os, re, shutil, socket, sys, tempfile, threading, time, traceback, webbrowser, subprocess, urllib.request, zipfile
 from datetime import datetime
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
@@ -26,32 +26,51 @@ from pdfpage import MM_PER_PT, page_image, pymupdf
 # ── Paths ──────────────────────────────────────────────────────────────────────
 # Project layout: this file lives in app/ (code, default config, the web UI in app/static/);
 # icons and mockup photos are in assets/. Templates, QR codes, logos and translations live in
-# the shared "Marketing - Label Resources" OneDrive folder (see RESOURCE_DIRS). The label files are
-# in the products site's libraries, synced by OneDrive (see labellibrary.py); LABELS_DIR, the old
-# labels library, now holds only the shared settings and lists.
+# the shared "Marketing - Label Resources" OneDrive folder (see RESOURCE_DIRS), and the shared
+# settings and lists in its Configurations folder (CONFIG_DIR). The label files are in the products
+# site's libraries, synced by OneDrive (see labellibrary.py).
 APP_DIR    = Path(__file__).parent
 BASE_DIR   = APP_DIR.parent
 ASSETS_DIR = BASE_DIR / "assets"
 LOG_FILE   = APP_DIR / "etiketas.log"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 STATIC_DIR = APP_DIR / "static"
-LABELS_DIR = Path.home() / "Documents" / "Etiketas"
 ICONS_DIR       = ASSETS_DIR / "icons"
 GHS_DIR         = ASSETS_DIR / "GHS"
-LOGO_THUMB_DIR = LABELS_DIR / ".cache" / "logo_thumbs"
-FILE_THUMB_DIR = LABELS_DIR / ".cache" / "file_thumbs"
-MOCKUP_CACHE_DIR = LABELS_DIR / ".cache" / "mockups"
 MOCKUP_DIR     = ASSETS_DIR / "mockups"
-MAP_FILE     = LABELS_DIR / "labels_map.json"
-CFG_FILE     = LABELS_DIR / "app_config.json"
-COLORS_FILE  = LABELS_DIR / "colors_config.json"
-ICON_ASSIGN_FILE = LABELS_DIR / "icon_assignments.json"
-HISTORY_FILE = LABELS_DIR / "creation_history.json"
-# The SharePoint site, app registration, SKU lists and shipping lists: the company's, so never in the public repo.
-SHAREPOINT_FILE = LABELS_DIR / "sharepoint.json"
 DEFAULT_CFG_FILE = APP_DIR / "default_config.json"
-# One PC's own settings: outside the labels folder, which OneDrive shares, and outside the install, which an update replaces.
+
+RESOURCES_FOLDER = "Marketing - Label Resources"
+
+def shared_resources_dir() -> Path:
+    """This PC's synced RESOURCES_FOLDER: under "OneDrive - Nando, UAB", else under any other
+    OneDrive folder in the user profile; where it is expected if it isn't synced (yet). It is found
+    per PC (the user name is in the path), the same way install.ps1 looks for it."""
+    home = Path.home()
+    expected = home / "OneDrive - Nando, UAB" / RESOURCES_FOLDER
+    if expected.is_dir():
+        return expected
+    for onedrive in sorted(home.glob("OneDrive*")):
+        if (onedrive / RESOURCES_FOLDER).is_dir():
+            return onedrive / RESOURCES_FOLDER
+    return expected
+
+# The settings and lists everyone shares, synced by OneDrive with the label resources.
+CONFIG_DIR   = shared_resources_dir() / "Configurations"
+MAP_FILE     = CONFIG_DIR / "labels_map.json"
+CFG_FILE     = CONFIG_DIR / "app_config.json"
+COLORS_FILE  = CONFIG_DIR / "colors_config.json"
+ICON_ASSIGN_FILE = CONFIG_DIR / "icon_assignments.json"
+HISTORY_FILE = CONFIG_DIR / "creation_history.json"
+# The SharePoint site, app registration, SKU lists and shipping lists: the company's, so never in the public repo.
+SHAREPOINT_FILE = CONFIG_DIR / "sharepoint.json"
+# One PC's own settings: outside the shared folders, which OneDrive syncs, and outside the install, which an update replaces.
 LOCAL_FILE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Etiketas" / "settings.json"
+# Thumbnails and mockups made on this PC: rebuilt when missing, so never synced.
+CACHE_DIR = LOCAL_FILE.parent / "cache"
+LOGO_THUMB_DIR = CACHE_DIR / "logo_thumbs"
+FILE_THUMB_DIR = CACHE_DIR / "file_thumbs"
+MOCKUP_CACHE_DIR = CACHE_DIR / "mockups"
 # The SKU and shipping lists as last read, to show when SharePoint can't be reached.
 SKU_CACHE_FILE = LOCAL_FILE.parent / "sku_lists.json"
 SHIPPING_CACHE_FILE = LOCAL_FILE.parent / "shipping_lists.json"
@@ -80,6 +99,8 @@ def save_json(p, data):
     or the single-instance takeover force-killing this process -- mid-write can
     then never leave a truncated config behind."""
     p = Path(p)
+    if p.parent == CONFIG_DIR and not CONFIG_DIR.parent.is_dir():   # never a stray local copy of the shared folder
+        raise FileNotFoundError(f"{RESOURCES_FOLDER} isn't synced to this PC, so the shared settings can't be saved")
     p.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(data, ensure_ascii=False, indent=2)
     tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -146,7 +167,7 @@ def update_map(change):
     save_json(MAP_FILE, data)
 
 def get_icon_assignments(products: list) -> dict:
-    """Live product -> [icon id] map (LABELS_DIR/icon_assignments.json).
+    """Live product -> [icon id] map (CONFIG_DIR/icon_assignments.json).
     Seeded once from icons/icons.json's products[].icons (matched to the
     current product list by normalized name/alias, best-effort -- names
     don't line up exactly, e.g. "Biotero" vs. "BioTero") so a fresh install
@@ -162,7 +183,7 @@ def get_icon_assignments(products: list) -> dict:
             if nm:
                 by_norm[norm_name(nm)] = icons
     assignments = {p["name"]: by_norm.get(norm_name(p["name"]), []) for p in products}
-    if not ICON_ASSIGN_FILE.exists():   # never overwrite a file that merely failed to read
+    if not ICON_ASSIGN_FILE.exists() and CONFIG_DIR.parent.is_dir():   # never overwrite a file that merely failed to read
         save_json(ICON_ASSIGN_FILE, assignments)
     return assignments
 
@@ -200,12 +221,12 @@ def save_safety(products, base):
     shippinglists.save_safety(sharepoint_settings(), products, base)
 
 # ── SharePoint ─────────────────────────────────────────────────────────────────
-# SKUs live in SharePoint lists, which sharepoint.json in the labels folder names. Without that file
+# SKUs live in SharePoint lists, which sharepoint.json in CONFIG_DIR names. Without that file
 # the app works as before and simply doesn't offer SKUs.
 def sharepoint_settings():
     settings = load_json(SHAREPOINT_FILE)
     if not settings:
-        raise sharepoint.SharePointError(f"There is no {SHAREPOINT_FILE.name} in the labels folder")
+        raise sharepoint.SharePointError(f"There is no {SHAREPOINT_FILE.name} in the Configurations folder")
     problem = skulists.settings_problem(settings)
     if problem:
         raise sharepoint.SharePointError(problem)
@@ -258,32 +279,11 @@ def _onedrive_running():
         return False
 
 def get_sync_status():
-    """Best-effort read of whether LABELS_DIR is a reparse point (junction/symlink)
-    into what looks like a OneDrive-synced folder, and whether OneDrive is running.
-    This can't see live upload/download progress -- Windows doesn't expose that
-    without deep Cloud Filter API/COM integration -- so it only reports the coarse,
-    reliably-detectable states: missing, not linked, broken link, or linked."""
-    running = _onedrive_running()
-    def status(state, target=None, **extra):
-        return {"state": state, "path": str(LABELS_DIR), "target": str(target) if target else None,
-                "onedrive_running": running, **extra}
-
-    try:
-        st = os.lstat(LABELS_DIR)
-    except OSError:
-        return status("missing")
-    is_link = bool(st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT) if os.name == "nt" else os.path.islink(LABELS_DIR)
-    if not is_link:
-        return status("not_linked")
-
-    try:
-        target = Path(os.readlink(LABELS_DIR))
-    except OSError:
-        target = None
-    if not target or not target.exists():
-        return status("broken", target)
-    return status("active" if running else "onedrive_not_running", target,
-                  looks_like_onedrive="onedrive" in str(target).lower())
+    """Whether the shared settings folder is on this PC, and whether OneDrive, which syncs it, is running.
+    It can't see live upload/download progress: Windows doesn't expose that without deep Cloud Filter API
+    integration."""
+    state = "missing" if not CONFIG_DIR.is_dir() else "active" if _onedrive_running() else "onedrive_not_running"
+    return {"state": state, "path": str(CONFIG_DIR)}
 
 # ── Template filenames ─────────────────────────────────────────────────────────
 # Label filenames are parsed by labelnames.py; only the
@@ -1006,29 +1006,15 @@ def fill_idml(path, *, is_label, is_template, colors, qr_path, logo_path, box_mu
         pkg.save()
     return ops
 
-# Templates, QR codes, logos and translations come from the shared "Marketing - Label Resources"
-# folder, synced to each PC by OneDrive. It is found per PC (the user name is in the path), the
-# same way install.ps1 looks for it. A blank setting (Application settings -> File paths, kept
-# per PC) means "this PC's copy of the shared folder".
-RESOURCES_FOLDER = "Marketing - Label Resources"
+# Templates, QR codes, logos and translations come from the shared RESOURCES_FOLDER (see
+# shared_resources_dir). A blank setting (Application settings -> File paths, kept per PC) means
+# "this PC's copy of the shared folder".
 RESOURCE_DIRS = {                   # config key -> folder inside RESOURCES_FOLDER
     "templatesDir":    "Templates",
     "qrCodesDir":      "QR Codes",
     "logosDir":        "Logos",
     "translationsDir": "QR Info and Translations/Translations",
 }
-
-def shared_resources_dir() -> Path:
-    """This PC's synced RESOURCES_FOLDER: under "OneDrive - Nando, UAB", else under any other
-    OneDrive folder in the user profile; where it is expected if it isn't synced (yet)."""
-    home = Path.home()
-    expected = home / "OneDrive - Nando, UAB" / RESOURCES_FOLDER
-    if expected.is_dir():
-        return expected
-    for onedrive in sorted(home.glob("OneDrive*")):
-        if (onedrive / RESOURCES_FOLDER).is_dir():
-            return onedrive / RESOURCES_FOLDER
-    return expected
 
 def default_resource_dir(key: str) -> Path:
     return shared_resources_dir() / RESOURCE_DIRS[key]
@@ -1925,7 +1911,7 @@ def load_config():
     cfg = load_json(CFG_FILE)
     default = load_json(DEFAULT_CFG_FILE, {})
     if not cfg:
-        if cfg is not None or not CFG_FILE.exists():   # first run -- but never because a read failed
+        if CONFIG_DIR.parent.is_dir() and (cfg is not None or not CFG_FILE.exists()):   # first run -- but never because a read failed
             save_json(CFG_FILE, default)
         return _with_local(default)
     _upgrade_saved_config(cfg)
@@ -2156,7 +2142,6 @@ class Handler(BaseHTTPRequestHandler):
         live = {"logos": get_logo_dir(), "qrcodes": get_qr_dir(), "templates": get_template_dir(),
                 "translations": get_translations_dir()}
         self.send_json({
-            "labels": str(LABELS_DIR),
             **{k: str(v) for k, v in live.items()},
             "defaults": {k: str(default_resource_dir(k)) for k in RESOURCE_DIRS},
             "missing": [k for k, v in live.items() if not v.is_dir()],
@@ -2527,13 +2512,14 @@ class _QuietHTTPServer(ThreadingMixIn, HTTPServer):
 def start():
     _redirect_output_if_windowless()
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
-    LABELS_DIR.mkdir(parents=True, exist_ok=True)
+    if CONFIG_DIR.parent.is_dir():      # never a stray copy of the shared folder on a PC that doesn't sync it
+        CONFIG_DIR.mkdir(exist_ok=True)
     _take_over_port(PORT)
     server = _QuietHTTPServer(("127.0.0.1", PORT), Handler)
     url    = f"http://127.0.0.1:{PORT}"
     print("Etiketas - Label Manager")
     print(f"  Running at {url}")
-    print(f"  Shared settings: {LABELS_DIR}")
+    print(f"  Shared settings: {CONFIG_DIR}")
     print("  Press Ctrl+C to stop\n")
     if not os.environ.get("ETIKETAS_NO_BROWSER"):   # set by the updater: the page is already open
         t = threading.Timer(0.8, lambda: webbrowser.open(url)); t.daemon = True; t.start()

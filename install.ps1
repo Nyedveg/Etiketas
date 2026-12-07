@@ -8,27 +8,25 @@
     add -Yes to skip the confirmation questions
 
     Install / update:
-    1. Confirms the shared OneDrive/SharePoint folder is synced to this PC
-       (hard requirement -- stops here if it isn't), and looks for the shared
-       "Marketing - Label Resources" folder with the templates, QR codes, logos and
-       translations (only warns if it, or a folder in it, is missing).
+    1. Confirms the shared "Marketing - Label Resources" folder is synced to this PC
+       (hard requirement -- stops here if it isn't). It holds the shared settings
+       (Configurations) and the templates, QR codes, logos and translations; only
+       warns if one of those folders is missing.
     2. Confirms Python is installed.
     3. Downloads the latest Etiketas from GitHub and checks it. The installed copy is only
        touched after that has worked, so a failed download changes nothing.
     4. Installs its Python dependencies, stops the running app, and swaps the new copy in --
        the old folder is replaced completely, not overlaid.
-    5. Links Documents\Etiketas to the shared OneDrive folder (a junction --
-       see docs\SYNC_SETUP.md for what that means and why).
-    6. Creates a Desktop shortcut (not a Start Menu one -- that needs admin
+    5. Creates a Desktop shortcut (not a Start Menu one -- that needs admin
        rights for an all-users install; a Desktop shortcut doesn't).
 
     The app runs this script itself when someone accepts its "update available" popup, with
     -Relaunch to start the new version afterwards and -StatusFile to report how it is going.
 
     Uninstall: stops the running app, then deletes the install folder and the Desktop
-    shortcut. Your labels, settings and the shared OneDrive folder are never touched
-    (Documents\Etiketas is only a link to it and is left in place), and the Python
-    packages installed for Etiketas stay (other Python tools may use them).
+    shortcut. Your labels, the shared settings and the shared OneDrive folders are never
+    touched, and the Python packages installed for Etiketas stay (other Python tools may
+    use them).
 #>
 [CmdletBinding()]
 param(
@@ -43,11 +41,8 @@ param(
     # A path to a local .zip of the repo works too (offline installs, testing).
     [string]$RepoZipUrl  = 'https://github.com/Nyedveg/Etiketas/archive/refs/heads/main.zip',
     [string]$ShortcutDir = [Environment]::GetFolderPath('Desktop'),
-    # The shared OneDrive folder, and the link to it that the app reads its labels through.
-    [string]$OneDriveFolder = (Join-Path $env:USERPROFILE 'OneDrive - Nando, UAB\Marketing - Etiketas'),
-    # The shared folder the app reads its templates, QR codes, logos and translations from.
+    # The shared folder with the app's shared settings (Configurations) and its templates, QR codes, logos and translations.
     [string]$ResourcesFolder = (Join-Path $env:USERPROFILE 'OneDrive - Nando, UAB\Marketing - Label Resources'),
-    [string]$LabelsDir      = (Join-Path $env:USERPROFILE 'Documents\Etiketas'),
     # For the app's own updates: start the app again afterwards, and report progress to this file.
     [switch]$Relaunch,
     [string]$StatusFile
@@ -105,7 +100,7 @@ function Test-IsLink([string]$path) {
 }
 
 # Never delete a tree that holds a junction/symlink: Windows PowerShell 5.1 can follow it
-# and delete what it points at (here: the shared OneDrive labels).
+# and delete what it points at (here: a shared OneDrive folder).
 function Find-Link([string]$path) {
     return (Get-ChildItem -LiteralPath $path -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue | Select-Object -First 1)
 }
@@ -138,13 +133,13 @@ function Assert-SafeInstallDir([string]$dir, [bool]$mustExist) {
     if ($depth -lt 3) { Stop-Setup "Refusing to use '$full' as the install folder -- it is too close to the top of the drive." }
     $protected = @($env:USERPROFILE, $env:LOCALAPPDATA, $env:APPDATA, $env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)},
                    (Join-Path $env:LOCALAPPDATA 'Programs'), [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments'),
-                   $LabelsDir, $OneDriveFolder, (Split-Path -Parent $OneDriveFolder), $ResourcesFolder) |
+                   (Split-Path -Parent $ResourcesFolder), $ResourcesFolder) |
                  Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') }
     if ($protected -contains $full) { Stop-Setup "Refusing to use '$full' as the install folder -- it is a folder that holds your own files." }
-    # the install folder must not contain the labels or the shared resources (they would be deleted with it)
-    foreach ($data in @($LabelsDir, $OneDriveFolder, $ResourcesFolder)) {
+    # the install folder must not contain the shared resources (they would be deleted with it)
+    foreach ($data in @($ResourcesFolder)) {
         $d = [IO.Path]::GetFullPath($data).TrimEnd('\')
-        if ($d.ToLower().StartsWith($full.ToLower() + '\')) { Stop-Setup "Refusing to use '$full' as the install folder -- your labels folder ($d) is inside it." }
+        if ($d.ToLower().StartsWith($full.ToLower() + '\')) { Stop-Setup "Refusing to use '$full' as the install folder -- the shared label resources ($d) are inside it." }
     }
     if ($PSCommandPath -and $PSCommandPath.ToLower().StartsWith($full.ToLower() + '\')) {
         Stop-Setup "This installer is running from inside '$full'. Run it from somewhere else (for example the folder you downloaded it to)."
@@ -264,7 +259,7 @@ if ($Action -eq 'Uninstall') {
     Write-Host "`n=======================================" -ForegroundColor White
     Write-Host " Etiketas is uninstalled." -ForegroundColor Green
     Write-Host " Kept on purpose:"
-    Write-Host "   - $LabelsDir (a link to the shared OneDrive folder, with all your labels)"
+    Write-Host "   - the shared OneDrive folders, with the labels and the shared settings"
     Write-Host "   - the Python packages Pillow, PyMuPDF, numpy and msal (remove with: pip uninstall Pillow PyMuPDF numpy msal)"
     Write-Host " To install it again, run install.bat."
     Write-Host "======================================="
@@ -275,68 +270,50 @@ if ($Action -eq 'Uninstall') {
 $updating = ($Action -eq 'Update')
 if ($updating) { Write-Host "`n    Updating the existing install at $InstallDir" }
 
-# ---- Step 1: the shared OneDrive folder is a hard prerequisite --------------
-Write-Step "Checking for the shared OneDrive folder"
-$resolvedOneDrive = $null
-if (Test-Path -LiteralPath $OneDriveFolder) {
-    $resolvedOneDrive = $OneDriveFolder
-} else {
-    # Fall back to a fuzzy search in case the tenant display name differs
-    $candidates = Get-ChildItem -LiteralPath $env:USERPROFILE -Directory -Filter 'OneDrive*' -ErrorAction SilentlyContinue
-    foreach ($c in $candidates) {
-        $maybe = Join-Path $c.FullName 'Marketing - Etiketas'
-        if (Test-Path -LiteralPath $maybe) { $resolvedOneDrive = $maybe; break }
-    }
-}
-
-if (-not $resolvedOneDrive) {
-    Write-Fail "Could not find a synced 'Marketing - Etiketas' folder under any OneDrive folder in your profile."
-    Write-Host @"
-
-    Expected it at:
-      $OneDriveFolder
-
-    Before running this installer, sync the shared SharePoint folder to this PC:
-      1. Open the SharePoint site (or the relevant Teams channel's Files tab).
-      2. Find "Marketing - Etiketas".
-      3. Click Sync (or "Add shortcut to OneDrive" if it was shared with you).
-      4. Wait for OneDrive to finish its initial sync -- check File Explorer
-         for a green checkmark/cloud icon on the folder.
-
-    Then run this installer again. See docs\SYNC_SETUP.md for more detail.
-"@ -ForegroundColor Yellow
-    Write-Status 'failed' '' "Could not find a synced 'Marketing - Etiketas' folder under any OneDrive folder in your profile."
-    exit 1
-}
-Write-Ok "Found: $resolvedOneDrive"
-
-# ---- Step 1b: the shared label resources -- wanted, but not a reason to stop -------
-# The app finds this folder itself (the same way) and reads its templates, QR codes, logos and
-# translations from it, unless other folders are set in Settings -> Paths.
+# ---- Step 1: the shared label resources are a hard prerequisite ----------------
+# They hold the shared settings (Configurations) and the templates, QR codes, logos and translations.
+# The app finds this folder itself, the same way.
 Write-Step "Checking for the shared label resources folder"
 $resourceIssues = @()
 $resolvedResources = $null
 if (Test-Path -LiteralPath $ResourcesFolder -PathType Container) {
     $resolvedResources = $ResourcesFolder
 } else {
+    # Fall back to a fuzzy search in case the tenant display name differs
     foreach ($c in (Get-ChildItem -LiteralPath $env:USERPROFILE -Directory -Filter 'OneDrive*' -ErrorAction SilentlyContinue)) {
         $maybe = Join-Path $c.FullName 'Marketing - Label Resources'
         if (Test-Path -LiteralPath $maybe -PathType Container) { $resolvedResources = $maybe; break }
     }
 }
 if (-not $resolvedResources) {
-    $resourceIssues += 'the Marketing - Label Resources folder'
-    Write-Warn "Could not find a synced 'Marketing - Label Resources' folder under any OneDrive folder in your profile."
-    Write-Warn "Etiketas installs anyway, but finds no templates, QR codes, logos or translations until you sync"
-    Write-Warn "that folder (the same way as 'Marketing - Etiketas') or choose other folders in Settings -> Paths."
-} else {
-    Write-Ok "Found: $resolvedResources"
-    foreach ($sub in @(@('Templates', 'templates'), @('QR Codes', 'QR codes'), @('Logos', 'logos'),
-                       @('QR Info and Translations\Translations', 'translations'))) {
-        if (-not (Test-Path -LiteralPath (Join-Path $resolvedResources $sub[0]) -PathType Container)) {
-            $resourceIssues += $sub[1]
-            Write-Warn "There is no '$($sub[0])' folder in it -- Etiketas will have no $($sub[1]) until there is (or another folder is set in Settings -> Paths)."
-        }
+    Write-Fail "Could not find a synced 'Marketing - Label Resources' folder under any OneDrive folder in your profile."
+    Write-Host @"
+
+    Expected it at:
+      $ResourcesFolder
+
+    Before running this installer, sync the shared SharePoint folder to this PC:
+      1. Open the Marketing SharePoint site's Labels library in your browser.
+      2. Open "Label Resources".
+      3. Click Sync (or "Add shortcut to OneDrive" if it was shared with you).
+      4. Wait for OneDrive to finish its first sync -- check File Explorer
+         for a green checkmark/cloud icon on the folder.
+
+    Then run this installer again. See docs\SYNC_SETUP.md for more detail.
+"@ -ForegroundColor Yellow
+    Write-Status 'failed' '' "Could not find a synced 'Marketing - Label Resources' folder under any OneDrive folder in your profile."
+    exit 1
+}
+Write-Ok "Found: $resolvedResources"
+if (-not (Test-Path -LiteralPath (Join-Path $resolvedResources 'Configurations') -PathType Container)) {
+    $resourceIssues += 'the shared settings'
+    Write-Warn "There is no 'Configurations' folder in it -- Etiketas starts with default settings and no SharePoint lists until there is."
+}
+foreach ($sub in @(@('Templates', 'templates'), @('QR Codes', 'QR codes'), @('Logos', 'logos'),
+                   @('QR Info and Translations\Translations', 'translations'))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $resolvedResources $sub[0]) -PathType Container)) {
+        $resourceIssues += $sub[1]
+        Write-Warn "There is no '$($sub[0])' folder in it -- Etiketas will have no $($sub[1]) until there is (or another folder is set in Settings -> Paths)."
     }
 }
 
@@ -455,40 +432,7 @@ if ($movedAside) {
 }
 Write-Ok $(if ($updating) { "Updated $InstallDir" } else { "Installed to $InstallDir" })
 
-# ---- Step 5: link the labels folder --------------------------------------------
-Write-Step "Linking the labels folder to the shared OneDrive folder"
-$linked = $false
-if (Test-Path -LiteralPath $LabelsDir) {
-    $item = Get-Item -LiteralPath $LabelsDir -Force
-    if ($item.LinkType) {
-        # Compare canonical resolved paths, not raw strings -- otherwise this
-        # can false-negative on short-vs-long filename form, trailing slashes,
-        # or other representational differences that still mean "same folder".
-        $currentTarget  = if (Test-Path -LiteralPath $item.Target) { (Get-Item -LiteralPath $item.Target -Force).FullName } else { $item.Target }
-        $expectedTarget = (Get-Item -LiteralPath $resolvedOneDrive -Force).FullName
-        if ($currentTarget -eq $expectedTarget) {
-            Write-Ok "Already linked correctly -- nothing to do."
-            $linked = $true
-        } else {
-            Write-Warn "Documents\Etiketas is already linked elsewhere ($($item.Target))."
-            Write-Warn "Not touching it -- remove it manually first if you want this installer to relink it."
-        }
-    } elseif ((Get-ChildItem -LiteralPath $LabelsDir -Force | Measure-Object).Count -eq 0) {
-        Remove-Item -LiteralPath $LabelsDir -Force
-        Write-Host "    (removed an empty placeholder folder)"
-    } else {
-        Write-Warn "Documents\Etiketas already contains files -- not touching it automatically."
-        Write-Warn "See docs\SYNC_SETUP.md for how to move existing data into the shared folder,"
-        Write-Warn "then re-run this installer."
-    }
-}
-if (-not $linked -and -not (Test-Path -LiteralPath $LabelsDir)) {
-    New-Item -ItemType Junction -Path $LabelsDir -Target $resolvedOneDrive | Out-Null
-    Write-Ok "Linked Documents\Etiketas -> $resolvedOneDrive"
-    $linked = $true
-}
-
-# ---- Step 6: desktop shortcut ---------------------------------------------------
+# ---- Step 5: desktop shortcut ---------------------------------------------------
 Write-Step "Creating a desktop shortcut"
 New-Item -ItemType Directory -Path $ShortcutDir -Force | Out-Null
 $shortcutPath = Join-Path $ShortcutDir 'Etiketas.lnk'
@@ -511,9 +455,6 @@ Write-Host " Launch it from the new Desktop shortcut, or run:"
 Write-Host "   $InstallDir\Start_Etiketas.bat            (windowless)"
 Write-Host "   $InstallDir\Start_Etiketas.bat console    (with a debug console)"
 Write-Host " The app offers new versions itself when you open it. To remove it: uninstall.bat"
-if (-not $linked) {
-    Write-Host "`n NOTE: the labels folder link was not set up -- see the warning above." -ForegroundColor Yellow
-}
 if ($resourceIssues.Count -gt 0) {
     Write-Host "`n NOTE: missing $($resourceIssues -join ', ') -- see the warning above." -ForegroundColor Yellow
 }

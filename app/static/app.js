@@ -535,11 +535,9 @@ function Sidebar({view,setView,map,refreshMap}){
 }
 
 const SYNC_STATE_INFO = {
-  missing:              {color:'var(--danger)',  label:tx('Labels folder missing'),hint:tx('The labels folder could not be found on disk.')},
-  not_linked:           {color:'var(--text3)',   label:tx('Not shared'),           hint:tx('This folder is a normal local folder -- it is not linked to a shared OneDrive folder. Changes here stay on this device only.')},
-  broken:               {color:'var(--danger)',  label:tx('Shared link broken'),   hint:tx('This folder is linked to another location, but that location no longer exists. Re-link it (see SYNC_SETUP.md).')},
-  onedrive_not_running: {color:'var(--warning)', label:tx('OneDrive not running'), hint:tx('Linked to a OneDrive folder, but OneDrive isn’t currently running -- changes will queue locally until it starts.')},
-  active:                {color:'var(--success)', label:tx('OneDrive active'),      hint:tx('Linked to a OneDrive folder and OneDrive is running -- changes will sync automatically.')},
+  missing:              {color:'var(--danger)',  label:tx('Shared settings missing'),hint:tx('The Configurations folder of Marketing - Label Resources isn’t on this PC. Sync Marketing - Label Resources with OneDrive.')},
+  onedrive_not_running: {color:'var(--warning)', label:tx('OneDrive not running'),   hint:tx('The shared settings are in a OneDrive folder, but OneDrive isn’t running -- changes wait on this PC until it starts.')},
+  active:               {color:'var(--success)', label:tx('OneDrive active'),        hint:tx('The shared settings are in a OneDrive folder and OneDrive is running -- changes sync automatically.')},
 };
 
 function SyncStatus(){
@@ -553,7 +551,7 @@ function SyncStatus(){
   },[]);
   if(!status)return null;
   const info=SYNC_STATE_INFO[status.state]??{color:'var(--text3)',label:status.state,hint:''};
-  const tooltip=[info.hint,tx('Folder: {0}',status.path),status.target?tx('Linked to: {0}',status.target):null].filter(Boolean).join('\n');
+  const tooltip=[info.hint,tx('Folder: {0}',status.path)].join('\n');
   return(
     <div title={tooltip} style={{display:'flex',alignItems:'center',gap:6,marginLeft:'auto',fontSize:11,fontFamily:'var(--font-mono)',color:'var(--text2)',flexShrink:0,cursor:'default'}}>
       <span style={{width:7,height:7,borderRadius:'50%',background:info.color,boxShadow:`0 0 5px ${info.color}`,flexShrink:0}}/>
@@ -3523,7 +3521,7 @@ function useDraft(load,store){
 }
 
 // The Editor changes what the company knows about its products and shipments, for everyone who uses
-// the labels folder. Application settings, below, only change this PC's copy of the app.
+// Etiketas. Application settings, below, only change this PC's copy of the app.
 const EDITOR_TABS=[
   ['product',tx('Product'),[]],
   ['sheets',tx('Data sheets'),[]],
@@ -3590,7 +3588,7 @@ function Editor({config,saveConfig,shipping,saveShipping,setShipping,reloadShipp
         )}
         <span className="hint">{tab==='sku'?tx('Shared with everyone: saved in the SKU lists in SharePoint.')
           :lists?tx('Shared with everyone: saved in SharePoint, in {0}.',lists.map(l=>shipping?._lists?.[l]??l).join(', '))
-          :tx('Shared with everyone who uses the labels folder.')}</span>
+          :tx('Shared with everyone who uses Etiketas.')}</span>
       </div>
       {tab==='sku'&&skus.data?.tables&&<OfflineNote data={skus.data} sp={sp}/>}
       {lists&&shipping&&!shipping.error&&<OfflineNote data={shipping} sp={sp}/>}
@@ -3976,7 +3974,7 @@ function LanguagesTab({cfg,setCfg,save,saved,files}){
       <div className="flex gap-2 items-center" style={{flexShrink:0,marginBottom:'var(--space-3)'}}>
         <SearchBox value={search} onChange={setSearch} placeholder={tx('Search languages...')} label={tx('Search languages')}/>
         <LangSortToggle sort={sort} onChange={setSort}/>
-        <span className="hint ml-auto">{tx('Languages switched on here are offered in New Label for everyone who uses the labels folder.')}</span>
+        <span className="hint ml-auto">{tx('Languages switched on here are offered in New Label for everyone who uses Etiketas.')}</span>
       </div>
       <div className="hint" style={{flexShrink:0,marginBottom:'var(--space-3)'}}>{tx('Language codes follow the ISO 639 standard: the two-letter ISO 639-1 codes, except Ewe (EWE), Kanuri (KAU) and Chechen (CHE), which use their three-letter ISO 639-2 codes because their two-letter ones mean something else on labels.')}</div>
       <div className="scroll-y">
@@ -4836,7 +4834,7 @@ function SkuGate({sp,skus,children}){
     </div>
   );
   if(!s)return <div className="spinner"/>;
-  if(!s.configured)return empty(tx('SKUs are not set up on this PC'),s.error?txs(s.error):tx('The labels folder has no sharepoint.json, which says where the SKU lists are.'));
+  if(!s.configured)return empty(tx('SKUs are not set up on this PC'),s.error?txs(s.error):tx('The Configurations folder has no sharepoint.json, which says where the SKU lists are.'));
   if(!s.signedIn)return empty(tx('Sign in to Microsoft to use the SKU lists'),s.signingIn?tx('Finish signing in on the Microsoft page in your browser.'):s.error?txs(s.error):'',
     <button className="btn btn-primary" disabled={s.signingIn} onClick={sp.signIn}>{s.signingIn?<><div className="spinner"/>{tx('Signing in…')}</>:tx('Sign in')}</button>);
   if(!skus.data)return <div className="flex items-center gap-2 hint"><div className="spinner"/>{tx('Reading the SKU lists…')}</div>;
