@@ -81,9 +81,9 @@ nothing can be saved.
 - **Safety Data**: each label product's CLP pictograms, signal word, H codes, UFI and UN code, read
   from its SDS and edited in **Editor → Safety**.
 - **SKU Master** and the four SKU code lists (packs, languages, brands, other endings): found and made on
-  the **SKU** page, their rules edited in **Editor → SKU**. Products (`M01`) and their versions (`M0100`)
-  are entries of their own on SKU Master, not active, made on the SKU page with the next free number;
-  every SKU made there is active. A SKU on a label or packing list is still typed by the person making it, never
+  the **SKU** page, their rules edited in **Editor → SKU**. Product versions (`M0100`) are entries of
+  their own on SKU Master, with no name and not active, made on the SKU page with the next free number; a
+  new product goes on as its first version (`M2200`). A SKU is made active or inactive as the person chooses. A SKU on a label or packing list is still typed by the person making it, never
   filled in for them: the field opens with the product's SKU code and the pack's code (`P0401M5-`).
 
 Saving writes only what changed. If someone else changed the same item after the page read it,

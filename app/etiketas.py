@@ -2379,7 +2379,7 @@ class Handler(BaseHTTPRequestHandler):
     @_ok_json
     def api_skus_root(self, body):
         settings = sharepoint_settings()
-        return {"rows": skulists.add_root(settings, body.get("code"), (body.get("name") or "").strip(), (body.get("note") or "").strip())}
+        return {"rows": skulists.add_root(settings, body.get("code"), (body.get("note") or "").strip())}
 
     @_ok_json
     def api_skus_save(self, body):
