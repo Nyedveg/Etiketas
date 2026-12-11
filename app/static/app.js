@@ -134,6 +134,10 @@ const LangSortToggle=({sort,onChange})=>(
 // A name without case, spaces or punctuation, so "Opti Oil" is "OptiOil" (norm_name in labelnames.py, for the server).
 const nameKey=s=>(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
 const sameProduct=(a,b)=>!!a&&!!b&&nameKey(a)===nameKey(b);
+// Data kept by product name (shipping links, data sheets, safety data) may have it as it was written before SKU Master's
+// spelling, "Lignum Plus" for "LignumPlus": looked up through these it is still found (has_name, by_name in labelnames.py).
+const hasProduct=(names,name)=>!!names?.some(n=>sameProduct(n,name));
+const byProduct=(map,name)=>map?.[name]??Object.entries(map??{}).find(([k])=>sameProduct(k,name))?.[1];
 // A pack as the app writes it, "250ml", "1L", "0,25kg": its amount in kg or litres, and whether it is a liquid.
 // Every pack size on the page is read through this one, as every one on the server is through parse_pack.
 const parsePack=size=>{
@@ -445,6 +449,11 @@ function App(){
   const sp=useSharePoint();
   const skus=useSkus(sp.status);
   const skuPacks=skus.data?.tables?.packs;
+  // The label products are SKU Master's active SKUs' names, so each fresh read of the SKU lists reads them again.
+  const skusReadAt=skus.data?.readAt;
+  useEffect(()=>{
+    if(skusReadAt)api.loadConfig().then(c=>setConfig(old=>!old||sameData(old.products,c.products)?old:{...old,products:c.products,rules:c.rules})).catch(()=>{});
+  },[skusReadAt]);
   // Rescan reads the SKU lists again too, once someone is signed in.
   const signedIn=!!sp.status?.signedIn;
   const refreshMap=useCallback(async()=>{
@@ -906,26 +915,36 @@ function Dashboard({map,config}){
   );
 }
 
-// Brand mark echoing the actual Nando logo chevron: exactly 3 sticks at a
-// true 45 degrees, joined by 2 rounded intersections -- 5 brand colors laid
-// out sequentially along the mark, same as the real logo's color-blocking.
+// The Nando logo's mark in a product's colors: three bars at 45 degrees with slightly rounded corners, each pair
+// overlapping in a square of its own color. Colors go along the mark as in the logo: bar, overlap, bar, overlap, bar.
 function BrandZigzag({colors,height=40,animated=false}){
   const c=(colors&&colors.length?colors:Array(6).fill('#808080')).map(x=>x||'#808080');
-  const sw=height*0.36;             // thick stroke, matches the logo's bold strokes
-  const d=height-sw;                // vertical travel per stick -- equal to horizontal travel, so each stick is a true 45deg diagonal
-  const w=3*d+sw;
-  const half=sw/2;
-  const p0=[half,d+half], p1=[d+half,half], p2=[2*d+half,d+half], p3=[3*d+half,half];
-  // Path order matches the real logo's sequential color-blocking: stick, joint, stick, joint, stick.
-  const stickProps=delay=>animated?{pathLength:1,strokeDasharray:1,className:'zz-stick',style:{animationDelay:`${delay}ms`}}:{};
-  const jointProps=delay=>animated?{className:'zz-joint',style:{animationDelay:`${delay}ms`}}:{};
+  const bw=height*0.3;              // bar width, as in the logo
+  const s=bw/Math.SQRT2;            // half the diagonal of an overlap square
+  const r=bw*0.18;                  // the logo's corner radius
+  const d=height-2*s;               // rise of each bar's centre line; as much across, so 45 degrees
+  const pts=[[s,s+d],[s+d,s],[s+2*d,s+d],[s+3*d,s]];
+  const bar=(i,color,delay)=>{
+    const [x1,y1]=pts[i],[x2,y2]=pts[i+1];
+    const angle=Math.atan2(y2-y1,x2-x1)*180/Math.PI;
+    return(
+      <g key={'b'+i} transform={`translate(${x1} ${y1}) rotate(${angle})`}>
+        <rect x={-bw/2} y={-bw/2} width={Math.hypot(x2-x1,y2-y1)+bw} height={bw} rx={r} fill={color}
+          {...(animated?{className:'zz-bar',style:{animationDelay:`${delay}ms`}}:{})}><title>{color}</title></rect>
+      </g>
+    );
+  };
+  // An overlap: a square on its corner, sharp where it meets the bars and rounded only at the logo's outer corner.
+  const overlap=(i,up,color,delay)=>{
+    const [x,y]=pts[i],v=up?-1:1;
+    const tip=[x,y+v*s],near=[x-r/Math.SQRT2,y+v*(s-r/Math.SQRT2)],far=[x+r/Math.SQRT2,y+v*(s-r/Math.SQRT2)];
+    const path=`M${near[0]} ${near[1]}L${x-s} ${y}L${x} ${y-v*s}L${x+s} ${y}L${far[0]} ${far[1]}A${r} ${r} 0 0 ${up?0:1} ${near[0]} ${near[1]}Z`;
+    return <path key={'o'+i} d={path} fill={color} {...(animated?{className:'zz-joint',style:{animationDelay:`${delay}ms`}}:{})}><title>{color}</title></path>;
+  };
   return(
-    <svg viewBox={`0 0 ${w} ${height}`} width="100%" height={height} style={{display:'block',overflow:'visible'}} preserveAspectRatio="xMinYMid meet">
-      <line x1={p0[0]} y1={p0[1]} x2={p1[0]} y2={p1[1]} stroke={c[0]} strokeWidth={sw} strokeLinecap="round" {...stickProps(0)}><title>{c[0]}</title></line>
-      <line x1={p1[0]} y1={p1[1]} x2={p2[0]} y2={p2[1]} stroke={c[2]} strokeWidth={sw} strokeLinecap="round" {...stickProps(260)}><title>{c[2]}</title></line>
-      <line x1={p2[0]} y1={p2[1]} x2={p3[0]} y2={p3[1]} stroke={c[4]} strokeWidth={sw} strokeLinecap="round" {...stickProps(520)}><title>{c[4]}</title></line>
-      <circle cx={p1[0]} cy={p1[1]} r={half} fill={c[1]} {...jointProps(220)}><title>{c[1]}</title></circle>
-      <circle cx={p2[0]} cy={p2[1]} r={half} fill={c[3]} {...jointProps(480)}><title>{c[3]}</title></circle>
+    <svg viewBox={`0 0 ${3*d+2*s} ${height}`} width="100%" height={height} style={{display:'block',overflow:'visible'}} preserveAspectRatio="xMinYMid meet">
+      {bar(0,c[0],0)}{bar(1,c[2],260)}{bar(2,c[4],520)}
+      {overlap(1,true,c[1],220)}{overlap(2,false,c[3],480)}
     </svg>
   );
 }
@@ -994,7 +1013,12 @@ function SkuCheck({sku,item,lib,skus,onSkuPage}){
   );
   if(!lib.folder)return line('ship-warn',tx("{0} isn't synced to this PC. Sync it in Application settings → General.",lib.title));
   if(item===undefined)return line('hint',tx("SKU Master can't be checked now ({0}). The SKU's folder is looked for when the files are made.",txs(skus?.data?.error)||tx('not signed in')));
-  return line('saved-note',tx('✓ {0} · saved in {1} › {2}',item.name||sku,lib.title,sku));
+  return(
+    <>
+      {line('saved-note',tx('✓ {0} · saved in {1} › {2}',item.name||sku,lib.title,sku))}
+      {!item.active&&line('ship-warn',tx('{0} is inactive on SKU Master.',sku))}
+    </>
+  );
 }
 
 function NewLabelWizard({config,map,setMap,shipping,skuPacks,skus,onSkuPage}){
@@ -1123,6 +1147,7 @@ function NewLabelWizard({config,map,setMap,shipping,skuPacks,skus,onSkuPage}){
                 </div>
               </button>
             ))}
+            {filtered.length===0&&<div className="muted" style={{gridColumn:'1 / -1',fontSize:'var(--fs-sm)',fontStyle:'italic'}}>{enabledProducts.length?tx('No products match.'):tx('No products yet: they are read from SKU Master once you sign in.')}</div>}
           </div>
           <div className="flex mt-4" style={{flexShrink:0}}><button className="btn btn-primary ml-auto" disabled={!product} onClick={()=>setStep(2)}>{tx('Next →')}</button></div>
 
@@ -1440,13 +1465,13 @@ function Information({config,map,setMap,shipping}){
   const removeFile=p=>removeFromMap(setMap,p);
   const [selected,setSelected]=useState(null);
   const [detail,setDetail]=useState('files');
-  const profiles=useMemo(()=>selected?(shipping?.products??[]).filter(p=>p.links?.includes(selected)):[],[shipping,selected]);
+  const profiles=useMemo(()=>selected?(shipping?.products??[]).filter(p=>hasProduct(p.links,selected)):[],[shipping,selected]);
   const sheets=useMemo(()=>{
     if(!selected)return [];
-    const own=(shipping?.tds??[]).filter(t=>t.labels?.includes(selected));
+    const own=(shipping?.tds??[]).filter(t=>hasProduct(t.labels,selected));
     return own.length?own:[...new Set(profiles.flatMap(p=>tdsOf(p,shipping)))];     // TerraFol: only Periterra's document, through the profile they share
   },[shipping,selected,profiles]);
-  const safety=selected?shipping?.safety?.[selected]:null;
+  const safety=selected?byProduct(shipping?.safety,selected):null;
   const [search,setSearch]=useState('');
   const [colors,setColors]=useState({});
   const [assets,setAssets]=useState({});
@@ -1491,7 +1516,7 @@ function Information({config,map,setMap,shipping}){
               <span style={{fontSize:9,fontFamily:'var(--font-mono)',padding:'1px 4px',borderRadius:2,background:catStyle(p.category).bg,color:catStyle(p.category).color,flexShrink:0}}>{p.category}</span>
             </button>
           ))}
-          {filteredProds.length===0&&<div style={{fontSize:12,color:'var(--text3)',fontStyle:'italic',padding:'8px 4px'}}>{tx('No products match.')}</div>}
+          {filteredProds.length===0&&<div style={{fontSize:12,color:'var(--text3)',fontStyle:'italic',padding:'8px 4px'}}>{enabledProds.length?tx('No products match.'):tx('No products yet: they are read from SKU Master once you sign in.')}</div>}
         </div>
       </div>
 
@@ -1778,7 +1803,7 @@ function SearchBox({value,onChange,inputRef,placeholder=tx('Search...'),label,ho
 // is chosen, then fills its segment -- the same colours as the Cat badges in the table.
 // Every choice of category in the app. As a filter (Browse, Information) it starts with All and a second click
 // on a category clears it; with required, as in the Editor, one of them is always chosen.
-function CategorySegment({value,onChange,counts,required,small}){
+function CategorySegment({value,onChange,counts,required,small,only}){
   const seg=(v,label)=>{
     const on=(value??'all')===v,st=v==='all'?null:catStyle(v),n=st?counts?.[v]:null;
     return(
@@ -1791,7 +1816,7 @@ function CategorySegment({value,onChange,counts,required,small}){
       </button>
     );
   };
-  return <div className={'seg'+(small?' small':'')} role="group" aria-label={tx('Category')}>{!required&&seg('all',tx('All'))}{CATEGORIES.map(c=>seg(c,c))}</div>;
+  return <div className={'seg'+(small?' small':'')} role="group" aria-label={tx('Category')}>{!required&&seg('all',tx('All'))}{CATEGORIES.filter(c=>!only||only.includes(c)).map(c=>seg(c,c))}</div>;
 }
 
 // A filter that opens a checklist: a capsule button with a caret, and a count badge once it is
@@ -2525,7 +2550,7 @@ const skuStart=(p,name,packSize,packs)=>{
 const skuCodesOf=p=>[...new Set([p.skuCode,...Object.values(p.skuCodeFor??{})].filter(Boolean))].join(' / ');
 // Only when the shipping products linked to a label agree on where its SKU starts.
 const skuStartForLabel=(shipping,product,size,packs)=>{
-  const found=(shipping?.products??[]).filter(p=>p.links?.includes(product)).map(p=>skuStart(p,product,packAmount(size),packs)).filter(Boolean);
+  const found=(shipping?.products??[]).filter(p=>hasProduct(p.links,product)).map(p=>skuStart(p,product,packAmount(size),packs)).filter(Boolean);
   return new Set(found).size===1?found[0]:'';
 };
 // A SKU field opens with that start, and the cursor goes after it, so typing adds to it: tabbing in would otherwise
@@ -2701,7 +2726,7 @@ function SafetyCard({safety:s}){
     </div>
   );
 }
-const safetyOf=(p,shipping)=>(p.links?.length?p.links:[p.name]).map(n=>[n,shipping?.safety?.[n]]).filter(([,s])=>s);
+const safetyOf=(p,shipping)=>(p.links?.length?p.links:[p.name]).map(n=>[n,byProduct(shipping?.safety,n)]).filter(([,s])=>s);
 // A shipping product's UN code is what its safety data says. Linked names normally agree; if they don't, both show.
 const unCodeOf=(p,shipping)=>[...new Set(safetyOf(p,shipping).map(([,s])=>s.unCode).filter(Boolean))].join(' / ');
 const isWhole=n=>Math.abs(n-Math.round(n))<1e-6;
@@ -3523,6 +3548,13 @@ const editable=({rules,...rest}={})=>rest;
 function useConfigDraft(config,saveConfig){
   const [cfg,setCfg]=useState(config);
   const [saved,setSaved]=useState(false);
+  // Read again (the products follow SKU Master), a draft nobody has edited follows it.
+  const read=useRef(config);
+  useEffect(()=>{
+    const was=read.current;
+    read.current=config;
+    if(was!==config)setCfg(c=>sameData(editable(c),editable(was))?config:c);
+  },[config]);
   const save=async()=>{
     const r=await saveConfig(cfg);
     if(r?.ok!==false){setSaved(true);setTimeout(()=>setSaved(false),2000);}
@@ -3641,7 +3673,7 @@ const safetyChecks=(name,r,all,shipping)=>{
     if(twins.length)out.push(tx('Same UFI as {0}, with different symbols.',twins.join(', ')));
   }
   for(const p of shipping?.products??[]){
-    if(!(p.links?.length?p.links:[p.name]).includes(name))continue;
+    if(!hasProduct(p.links?.length?p.links:[p.name],name))continue;
     if(r?.unCode&&!p.adrClass)out.push(tx('It has a UN code, but {0} has no ADR class in the shipping data.',p.name));
     if(!r?.unCode&&p.adrClass)out.push(tx('{0} has ADR class {1} in the shipping data, but there is no UN code here.',p.name,p.adrClass));
   }
@@ -3654,8 +3686,10 @@ function SafetyTab({draft,setDraft,dirty,config,shipping,setShipping}){
   const [filter,setFilter]=useState('all');
   const [saved,setSaved]=useState(false);
   const [error,setError]=useState('');
-  // Every label product, every shipping product that never gets a label, and anything already on file.
-  const names=[...new Set([...(config?.products??[]).map(p=>p.name),...(shipping?.products??[]).filter(p=>!p.links?.length).map(p=>p.name),...Object.keys(draft)])].sort((a,b)=>a.localeCompare(b));
+  // Anything already on file, every label product and every shipping product that never gets a label: each once, under
+  // the name its data is kept by.
+  const names=[...Object.keys(draft),...(config?.products??[]).map(p=>p.name),...(shipping?.products??[]).filter(p=>!p.links?.length).map(p=>p.name)]
+    .filter((n,i,all)=>all.findIndex(m=>sameProduct(m,n))===i).sort((a,b)=>a.localeCompare(b));
   const update=(name,change)=>setDraft(d=>({...d,[name]:{...(d[name]??{}),...change}}));
   const problem=names.map(n=>draft[n]&&safetyProblem(n,draft[n])).find(Boolean);
   const save=async()=>{
@@ -3757,8 +3791,6 @@ function AppSettings({config,saveConfig,refreshMap,unsaved,checkUpdates,sp}){
   );
 }
 
-// Product names become folder and file names, and file names are split at underscores.
-const PRODUCT_NAME_BAD=/[_\\/:*?"<>|]/;
 // L or kg, as a segment beside the category's, so the two choices look alike.
 const UnitChoice=({value,onChange})=>(
   <div className="seg small" role="group" aria-label={tx('Unit')}>
@@ -3767,38 +3799,6 @@ const UnitChoice=({value,onChange})=>(
     ))}
   </div>
 );
-
-function AddProduct({products,onCreate,onClose}){
-  const [name,setName]=useState('');
-  const [category,setCategory]=useState('PAM');
-  const [unit,setUnit]=useState('L');
-  const [acidic,setAcidic]=useState(false);
-  const clean=name.trim();
-  const clash=products.find(p=>nameKey(p.name)===nameKey(clean));
-  const problem=!clean?'':PRODUCT_NAME_BAD.test(clean)?tx('A product name can\'t have any of _ \\ / : * ? " < > | in it, because it becomes part of file names.')
-    :clash?tx('There is already a product called {0}.',clash.name):'';
-  const can=!!clean&&!problem;
-  const create=()=>{if(can)onCreate({name:clean,category,acidic:category==='PAM'&&acidic,enabled:true,unit});};
-  return(
-    <Modal title={tx('New product')} onEscape={onClose}>
-      <div className="field modal-section" style={{marginBottom:0}}>
-        <label htmlFor="new-product-name">{tx('Name')}</label>
-        <input id="new-product-name" className={'input'+(problem?' invalid':'')} autoFocus value={name} onChange={e=>setName(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')create();}}/>
-        {problem&&<div style={{fontSize:'var(--fs-sm)',color:'var(--danger)'}}>{problem}</div>}
-      </div>
-      <div className="product-facts modal-section">
-        <div><span className="field-label">{tx('Category')}</span><CategorySegment required small value={category} onChange={c=>{setCategory(c);setUnit(c==='MO'?'kg':'L');}}/></div>
-        <div><span className="field-label">{tx('Unit')}</span><UnitChoice value={unit} onChange={setUnit}/></div>
-        {category==='PAM'&&<label className="product-check"><input type="checkbox" checked={acidic} onChange={e=>setAcidic(e.target.checked)}/>{tx('acidic')}</label>}
-      </div>
-      <div className="hint modal-section">{tx('Its colors and trait icons are set next. Nothing is saved until you press Save changes.')}</div>
-      <div className="flex gap-2 modal-section">
-        <button type="button" className="btn btn-ghost" onClick={onClose}>{tx('Cancel')}</button>
-        <button type="button" className="btn btn-primary ml-auto" disabled={!can} onClick={create}>{tx('Add product')}</button>
-      </div>
-    </Modal>
-  );
-}
 
 function ProductColors({name,colors}){
   const [edit,setEdit]=useState(null);
@@ -3874,7 +3874,6 @@ function ProductTraits({name,traits,iconLib}){
 function ProductEditor({cfg,setCfg,save,configDirty,colors,traits}){
   const [search,setSearch]=useState('');
   const [selected,setSelected]=useState(null);
-  const [adding,setAdding]=useState(false);
   const [saved,setSaved]=useState(false);
   const [assets,setAssets]=useState({});
   const [iconLib,setIconLib]=useState(null);
@@ -3887,15 +3886,6 @@ function ProductEditor({cfg,setCfg,save,configDirty,colors,traits}){
   const p=products.find(x=>x.name===selected);
   const shown=useMemo(()=>products.filter(x=>matchesSearch(x.name,search)),[products,search]);
   const update=change=>setCfg({...cfg,products:products.map(x=>x.name===selected?{...x,...change}:x)});
-  const create=fresh=>{setCfg({...cfg,products:[...products,fresh]});setSelected(fresh.name);setSearch('');setAdding(false);};
-  const remove=()=>{
-    if(!window.confirm(tx('Remove {0} from the product list? Its label files, data sheets and shipping data stay as they are.',selected)))return;
-    const without=m=>{const {[selected]:_,...rest}=m??{};return rest;};
-    colors.setDraft(without);
-    traits.setDraft(without);
-    setCfg({...cfg,products:products.filter(x=>x.name!==selected)});
-    setSelected(null);
-  };
   const dirty=configDirty||colors.dirty||traits.dirty;
   const saveAll=async()=>{
     setError('');
@@ -3923,22 +3913,24 @@ function ProductEditor({cfg,setCfg,save,configDirty,colors,traits}){
                 </div>
               </div>
             ))}
-            {shown.length===0&&<div className="muted" style={{fontSize:'var(--fs-sm)',fontStyle:'italic',padding:'var(--space-2) var(--space-1)'}}>{tx('No products match.')}</div>}
+            {shown.length===0&&<div className="muted" style={{fontSize:'var(--fs-sm)',fontStyle:'italic',padding:'var(--space-2) var(--space-1)'}}>{products.length?tx('No products match.'):tx('No products yet: they are read from SKU Master once you sign in.')}</div>}
           </div>
-          <button className="btn btn-ghost btn-sm" style={{flexShrink:0}} onClick={()=>setAdding(true)}>{tx('+ New product')}</button>
         </div>
         {!p?(
-          <div className="muted" style={{flex:1,fontSize:'var(--fs-md)',fontStyle:'italic',paddingTop:'var(--space-2)'}}>{tx('Select a product to edit it, or add a new one.')}</div>
+          <div style={{flex:1,display:'flex',flexDirection:'column',gap:'var(--space-2)',paddingTop:'var(--space-2)'}}>
+            <div className="muted" style={{fontSize:'var(--fs-md)',fontStyle:'italic'}}>{tx('Select a product to edit it.')}</div>
+            <div className="hint">{tx('The products are the names of the active SKUs in SKU Master. To add or rename one, change its SKUs there.')}</div>
+          </div>
         ):(
           <div className="ship-edit-form scroll-y" key={p.name}>
             <div className="card-flat">
-              <div className="flex items-center justify-between gap-3">
-                <div className="card-title">{p.name}</div>
-                <button className="btn btn-danger btn-sm" onClick={remove}>{tx('Delete')}</button>
-              </div>
+              <div className="card-title">{p.name}</div>
               <div className="product-facts" style={{marginTop:'var(--space-3)'}}>
-                <div><span className="field-label">{tx('Category')}</span><CategorySegment required small value={p.category} onChange={category=>update({category,acidic:category==='PAM'&&p.acidic})}/></div>
-                <div><span className="field-label">{tx('Unit')}</span><UnitChoice value={p.unit} onChange={unit=>update({unit})}/></div>
+                {/* The category and unit are the SKUs': chosen here only where their codes give more than one category, or their packaging no unit. */}
+                <div><span className="field-label">{tx('Category')}</span>{(p.categories?.length??0)>1
+                  ?<CategorySegment required small only={p.categories} value={p.category} onChange={category=>update({category,acidic:category==='PAM'&&p.acidic})}/>
+                  :<span className="badge" style={{background:catStyle(p.category).bg,color:catStyle(p.category).color}}>{p.category}</span>}</div>
+                <div><span className="field-label">{tx('Unit')}</span>{p.unitFixed?<span className="badge badge-neutral">{p.unit}</span>:<UnitChoice value={p.unit} onChange={unit=>update({unit})}/>}</div>
                 {p.category==='PAM'&&<label className="product-check"><input type="checkbox" checked={!!p.acidic} onChange={e=>update({acidic:e.target.checked})}/>{tx('acidic')}</label>}
                 <label className="product-check">
                   <span className="toggle"><input type="checkbox" checked={!!p.enabled} onChange={e=>update({enabled:e.target.checked})}/><span className="toggle-slider"/></span>
@@ -3968,7 +3960,6 @@ function ProductEditor({cfg,setCfg,save,configDirty,colors,traits}){
         <span className="ml-auto"><SavedNote show={saved}/>{dirty&&!saved&&<span className="badge badge-wip">{tx('Unsaved changes')}</span>}</span>
         <button className="btn btn-primary" disabled={!dirty} onClick={saveAll}>{tx('Save changes')}</button>
       </div>
-      {adding&&<AddProduct products={products} onCreate={create} onClose={()=>setAdding(false)}/>}
     </div>
   );
 }
@@ -4261,7 +4252,7 @@ const refillPack=(draft,config,k,fromUnit,unit,size)=>{
 };
 // A label product's data sheets, the ones that suit the unit first: BioSplito has a powder and a liquid.
 const sheetsForLabel=(draft,name,unit)=>{
-  const all=(draft.tds??[]).filter(t=>t.labels?.includes(name));
+  const all=(draft.tds??[]).filter(t=>hasProduct(t.labels,name));
   const fit=all.filter(t=>(t.form||'').toLowerCase().startsWith('powder')===(unit==='kg'));
   return fit.length?fit:all;
 };
@@ -4269,7 +4260,7 @@ const fromSheet=sheet=>sheet?{shelfLifeMonths:sheet.shelfLifeMonths??null,storag
 const newProfile=(name,link,draft)=>{
   const unit=link?.unit??'L';
   const sheets=link?sheetsForLabel(draft,link.name,unit):[];
-  const sibling=link?(draft.products??[]).find(p=>p.links?.includes(link.name)&&p.shelfLifeMonths):null;
+  const sibling=link?(draft.products??[]).find(p=>hasProduct(p.links,link.name)&&p.shelfLifeMonths):null;
   return {id:newId('product'),name,links:link?[link.name]:[],tds:sheets.map(t=>t.id),unit,group:link?.category??'',subgroup:'',density:null,strapWeight:usualStrap(draft,unit),
     shelfLifeMonths:sibling?.shelfLifeMonths??null,origin:'LT',customsCode:'',skuCode:'',storageMin:null,storageMax:null,adrClass:'',packingGroup:'',airTransport:true,note:'',packs:[blankPack()],...fromSheet(sheets[0])};
 };
@@ -4314,7 +4305,7 @@ function AddShipProduct({config,draft,onCreate,onOpen,onClose}){
   const [name,setName]=useState('');
   const appProducts=useMemo(()=>[...(config?.products??[])].sort((a,b)=>a.name.localeCompare(b.name)),[config]);
   const link=appProducts.find(p=>p.name===linkName);
-  const existing=link?(draft.products??[]).filter(p=>p.links?.includes(link.name)):[];
+  const existing=link?(draft.products??[]).filter(p=>hasProduct(p.links,link.name)):[];
   const clash=kind==='new'&&(draft.products??[]).find(p=>p.name.trim().toLowerCase()===name.trim().toLowerCase());
   const preview=link?newProfile(link.name,link,draft):null;
   const canCreate=kind==='label'?!!link:!!name.trim()&&!clash;
@@ -4455,8 +4446,8 @@ function ShipField({spec:[k,label,type,placeholder],value,set,disabled,hint}){
 const FieldNote=({children,onUse})=><div className="ship-sheet">{children}{onUse&&<button type="button" className="ship-use" onClick={onUse}>{tx('Use')}</button>}</div>;
 
 // Things picked from a list, shown as chips: label products on a profile, data sheets on a profile, label products on a data sheet.
-function LinkChips({values,options,isGone,goneTitle,keptTitle,onChange,label,addFirst,addMore}){
-  const nameOf=v=>options.find(o=>o.value===v)?.label??v;
+function LinkChips({values,options,isGone,goneTitle,keptTitle,onChange,label,addFirst,addMore,same=(a,b)=>a===b}){
+  const nameOf=v=>options.find(o=>same(o.value,v))?.label??v;
   return(
     <div className="ship-links">
       {values.map(v=>(
@@ -4466,7 +4457,7 @@ function LinkChips({values,options,isGone,goneTitle,keptTitle,onChange,label,add
       ))}
       <SearchSelect className="ship-link-add" aria-label={label} value="" onChange={v=>v&&onChange([...values,v])}>
         <option value="">{values.length?addMore:addFirst}</option>
-        {options.filter(o=>!values.includes(o.value)).map(o=><option key={o.value} value={o.value}>{o.label}</option>)}
+        {options.filter(o=>!values.some(v=>same(v,o.value))).map(o=><option key={o.value} value={o.value}>{o.label}</option>)}
       </SearchSelect>
     </div>
   );
@@ -4488,7 +4479,7 @@ function ShipProductForm({product:p,draft,config,update,onDuplicate,onDelete}){
     const found=added.flatMap(n=>sheetsForLabel(draft,n,p.unit)).filter(t=>!(p.tds??[]).includes(t.id));
     // A data sheet a link brought along goes with it, unless another link still needs it.
     const removed=links.filter(n=>!next.includes(n));
-    const dropped=(draft.tds??[]).filter(t=>t.labels?.some(l=>removed.includes(l))&&!t.labels.some(l=>next.includes(l))).map(t=>t.id);
+    const dropped=(draft.tds??[]).filter(t=>t.labels?.some(l=>hasProduct(removed,l))&&!t.labels.some(l=>hasProduct(next,l))).map(t=>t.id);
     update({links:next,...(next.length&&(!p.name?.trim()||p.name===links.join(' / '))?{name:next.join(' / ')}:{}),tds:[...(p.tds??[]).filter(id=>!dropped.includes(id)),...found.map(t=>t.id)],...fillBlanks(found[0])});
   };
   const setSheets=next=>{
@@ -4503,7 +4494,7 @@ function ShipProductForm({product:p,draft,config,update,onDuplicate,onDelete}){
   const unCode=unCodeOf(p,draft);
   const setters={unit:setUnit,adrClass:setAdr};
   // Where this differs from what it is linked to. These only inform: a figure may differ on purpose.
-  const other=links.map(n=>(config?.products??[]).find(x=>x.name===n)).find(x=>x?.unit&&x.unit!==p.unit);
+  const other=links.map(n=>(config?.products??[]).find(x=>sameProduct(x.name,n))).find(x=>x?.unit&&x.unit!==p.unit);
   const months=sheets.find(t=>t.shelfLifeMonths&&t.shelfLifeMonths!==p.shelfLifeMonths);
   const stored=sheets.find(t=>t.storageMin!=null&&(t.storageMin!==p.storageMin||t.storageMax!==p.storageMax));
   const dense=p.unit==='L'&&p.density==null?sheets.find(t=>t.density):null;      // it varies by batch: a guide while blank, not a check
@@ -4531,7 +4522,7 @@ function ShipProductForm({product:p,draft,config,update,onDuplicate,onDelete}){
         <div className="ship-form-grid">
           <div className="field wide">
             <span className="field-label">{tx('Label products')}</span>
-            <LinkChips values={links} options={labelOptions} isGone={n=>!labelOptions.some(o=>o.value===n)} goneTitle={tx('There is no label product with this name any more')} keptTitle={tx('Its Information page shows this profile')}
+            <LinkChips values={links} options={labelOptions} same={sameProduct} isGone={n=>!labelOptions.some(o=>sameProduct(o.value,n))} goneTitle={tx('There is no label product with this name any more')} keptTitle={tx('Its Information page shows this profile')}
               onChange={setLinks} label={tx('Link a label product')} addFirst={tx('Link a label product…')} addMore={tx('Link another…')}/>
             {!links.length&&<div className="hint">{tx('Shipping only: this product doesn\'t appear anywhere else in the app.')}</div>}
           </div>
@@ -4680,7 +4671,7 @@ function ShipSheetsEditor({draft,setDraft,config}){
             <div className="ship-form-grid">
               <div className="field wide">
                 <span className="field-label">{tx('Label products')}</span>
-                <LinkChips values={sheet.labels??[]} options={labelOptions} isGone={n=>!labelOptions.some(o=>o.value===n)} goneTitle={tx('There is no label product with this name any more')} onChange={labels=>update({labels})} label={tx('Link a label product')} addFirst={tx('Link a label product…')} addMore={tx('Link another…')}/>
+                <LinkChips values={sheet.labels??[]} options={labelOptions} same={sameProduct} isGone={n=>!labelOptions.some(o=>sameProduct(o.value,n))} goneTitle={tx('There is no label product with this name any more')} onChange={labels=>update({labels})} label={tx('Link a label product')} addFirst={tx('Link a label product…')} addMore={tx('Link another…')}/>
                 <div className="hint">{usedBy.length?tx('Linked from {0}.',usedBy.map(p=>p.name).join(', ')):tx('No shipping product links to this yet.')}</div>
               </div>
               {TDS_FIELDS.map(spec=><ShipField key={spec[0]} spec={spec} value={sheet[spec[0]]} set={v=>update({[spec[0]]:v})}/>)}
@@ -4900,7 +4891,7 @@ const skuLabelFiles=(rules,shipping,files,read)=>{
   const pack=skuRow(rules,'packs',read.pack),language=skuRow(rules,'languages',read.part('language')?.code);
   if(!pack||!language?.labels?.length)return null;
   const names=skuLabelNames(rules,shipping,read).map(m=>m.name);
-  return (files??[]).filter(f=>names.includes(f.product)&&f.languages&&sameSet(f.languages,language.labels)&&packAmount(f.packaging)===pack.amount)
+  return (files??[]).filter(f=>hasProduct(names,f.product)&&f.languages&&sameSet(f.languages,language.labels)&&packAmount(f.packaging)===pack.amount)
     .sort((a,b)=>(b.date||'').localeCompare(a.date||'')||a.filename.localeCompare(b.filename));
 };
 const SkuLabelFiles=({found})=>found&&(
@@ -4944,8 +4935,8 @@ function SkuPage({sp,skus,shipping,files,config}){
     <SkuGate sp={sp} skus={skus}>{data=>{
       const readOnly=!!data.offline;
       // Says what went wrong, or nothing if it went in.
-      const onAdd=async(code,name,packaging)=>{
-        const r=await api.addSku({code,name,packaging});
+      const onAdd=async(code,name,packaging,active=true)=>{
+        const r=await api.addSku({code,name,packaging,active});
         if(!r.ok)return txs(r.error)||tx('Could not save');
         skus.setData(d=>({...d,tables:{...d.tables,skus:[...d.tables.skus,r.sku]}}));
         return '';
@@ -4974,8 +4965,8 @@ function SkuPage({sp,skus,shipping,files,config}){
 }
 function SkuPageBody({mode,data,readOnly,shipping,files,config,onAdd,onAddRoot}){
   const rules=useMemo(()=>skuRulesOf(data.tables),[data.tables]);
-  // The SKUs themselves: the list's product and version entries only say what the codes mean.
-  const list=useMemo(()=>data.tables.skus.filter(s=>skuIsFull(s.code)).sort((a,b)=>a.code.localeCompare(b.code)),[data.tables.skus]);
+  // Every code on the list, the product (M01) and version (M0100) entries too, so Find shows each one's Active.
+  const list=useMemo(()=>[...data.tables.skus].sort((a,b)=>a.code.localeCompare(b.code)),[data.tables.skus]);
   return(
     <>
       {/* Kept mounted, so going to Create and back doesn't lose a search. */}
@@ -5074,7 +5065,7 @@ function SkuFind({rules,list,data,readOnly,shipping,files,config,onAdd}){
       )}
       <div className="card table-scroll ship-table-fit sku-table">
         <table className="table dense sku-found">
-          <thead><tr><th>SKU</th><th>{tx('Name')}</th><th>{tx('Product')}</th><th>{tx('Version')}</th><th>{tx('Pack')}</th><th>{tx('Languages')}</th><th>{tx('Brand')}</th></tr></thead>
+          <thead><tr><th className="sku-active-col">{tx('Active')}</th><th>SKU</th><th>{tx('Name')}</th><th>{tx('Product')}</th><th>{tx('Version')}</th><th>{tx('Pack')}</th><th>{tx('Languages')}</th><th>{tx('Brand')}</th></tr></thead>
           <tbody>
             {shown.slice(0,pageSize).map(({s,read,wrong})=>{
               const open=openCode===s.code||shown.length===1;
@@ -5083,6 +5074,7 @@ function SkuFind({rules,list,data,readOnly,shipping,files,config,onAdd}){
               return(
                 <Fragment key={s.id}>
                   <tr className="sku-row" onClick={toggle}>
+                    <td className="sku-active-col"><span className={'sku-active'+(s.active?' on':'')} role="img" aria-label={s.active?tx('Active'):tx('Inactive')} title={s.active?tx('Active'):tx('Inactive')}><Icon.Check/></span></td>
                     <td className="nowrap">
                       <span className="sku-found-cell">
                         <button type="button" className={'sku-found-code mono'+(wrong.length?' wrong':'')} aria-expanded={open} title={wrong.join(' ')||undefined} onClick={e=>{e.stopPropagation();toggle();}}>{s.code}</button>
@@ -5098,7 +5090,7 @@ function SkuFind({rules,list,data,readOnly,shipping,files,config,onAdd}){
                   </tr>
                   {open&&(
                     <tr className="ship-open-row">
-                      <td colSpan={7}>
+                      <td colSpan={8}>
                         <SkuParts parts={read.parts}/>
                         <SkuWarnings lines={wrong}/>
                         <SkuLabelFiles found={skuLabelFiles(rules,shipping,files,read)}/>
@@ -5108,7 +5100,7 @@ function SkuFind({rules,list,data,readOnly,shipping,files,config,onAdd}){
                 </Fragment>
               );
             })}
-            {shown.length===0&&<tr><td colSpan={7} className="muted" style={{fontStyle:'italic'}}>{tx('No SKU matches.')}</td></tr>}
+            {shown.length===0&&<tr><td colSpan={8} className="muted" style={{fontStyle:'italic'}}>{tx('No SKU matches.')}</td></tr>}
           </tbody>
         </table>
         <ShowMore shown={Math.min(pageSize,shown.length)} total={shown.length} onMore={showMore}/>
@@ -5186,6 +5178,7 @@ function SkuCreate({rules,list,data,readOnly,shipping,files,onAdd,onAddRoot}){
   const [brand,setBrand]=useState('');
   const [name,setName]=useState('');
   const [unit,setUnit]=useState('');
+  const [active,setActive]=useState(true);
   const [making,setMaking]=useState(null);   // 'product' or 'version' while one is being added
   const [added,setAdded]=useState('');
   const [error,setError]=useState('');
@@ -5218,7 +5211,7 @@ function SkuCreate({rules,list,data,readOnly,shipping,files,onAdd,onAddRoot}){
   );
   const add=async()=>{
     setBusy(true);
-    const problem=await onAdd(code,name.trim(),packaging);
+    const problem=await onAdd(code,name.trim(),packaging,active);
     setBusy(false);
     setError(problem);
     if(!problem)setAdded(code);
@@ -5263,7 +5256,12 @@ function SkuCreate({rules,list,data,readOnly,shipping,files,onAdd,onAddRoot}){
             <label htmlFor="sku-new-name">{tx('Name on the list')}</label>
             <input id="sku-new-name" className="input" type="text" autoComplete="off" placeholder={tx('e.g. Spuma 5 l (LV, LT, EE)')} value={name} onChange={e=>{setName(e.target.value);setAdded('');}}/>
           </div>
+          <div className="field">
+            <span className="field-label">{tx('Status')}</span>
+            <div className="flex items-center" style={{height:36}}><SkuActiveToggle value={active} label={tx('Status')} onChange={v=>{setActive(v);setAdded('');}}/></div>
+          </div>
         </div>
+        <div className="hint">{tx('Only active SKUs make the label products: a product is offered in New Label once one of its SKUs is active.')}</div>
       </div>
       <div className="card-flat sku-result">
         <SkuParts parts={parts}/>
@@ -5295,7 +5293,7 @@ const SKU_SECTION_HINTS={
   languages:tx('Two characters. A code starting with a number says how many languages the label has; the letter after it is only a free one. Link the label languages it means.'),
   brands:tx('What comes after the language code: the standard label, a distributor, or the same product under another name.'),
   endings:tx('Written after the dash in place of a language code and brand.'),
-  skus:tx('Every SKU issued so far, and the products (M01) and versions (M0100) they are made from. Correct a name or note, or remove one here; new ones are made on the SKU page.'),
+  skus:tx('Every SKU issued so far, and the products (M01) and versions (M0100) they are made from. Correct a name or note, set a SKU active or inactive, or remove one here; new ones are made on the SKU page. Only active SKUs make the label products.'),
 };
 const SKU_KINDS=[['standard',tx('Standard label')],['name',tx('Another name')],['distributor',tx('Distributor')]];
 const SKU_CODE_SHAPE={
@@ -5312,8 +5310,8 @@ const SKU_BLANK={
 };
 // What each list stores of a row, as skulists.py reads it back: blank text is '', no labels is [].
 const SKU_FIELDS={packs:['code','amount'],languages:['code','name','labels','note'],
-  brands:['code','name','kind','product','note'],endings:['code','name','note'],skus:['code','name','note']};
-const skuFieldsOf=(table,r)=>Object.fromEntries(SKU_FIELDS[table].map(k=>[k,r?.[k]??(k==='labels'?[]:k==='amount'?null:'')]));
+  brands:['code','name','kind','product','note'],endings:['code','name','note'],skus:['code','name','note','active']};
+const skuFieldsOf=(table,r)=>Object.fromEntries(SKU_FIELDS[table].map(k=>[k,k==='active'?!!r?.active:r?.[k]??(k==='labels'?[]:k==='amount'?null:'')]));
 const skuDraftOf=tables=>({...skuRulesOf(tables),skus:[...tables.skus].sort((a,b)=>a.code.localeCompare(b.code))});
 const skuRowKey=r=>r.id??r.key;
 // What saving sends, in an order SharePoint can take: the parts before the SKUs made of them, the SKUs gone before their parts.
@@ -5383,6 +5381,13 @@ const skuLanguageChecks=(row,rows)=>{
   ].filter(Boolean);
 };
 const LockedCode=({code})=><span className="mono sku-locked" title={tx('A saved code isn\'t changed, since SKUs are made from it.')}>{code}</span>;
+// A SKU's Active column on SKU Master. Products and versions have none: they aren't SKUs.
+const SkuActiveToggle=({value,onChange,disabled,label})=>(
+  <label className="product-check nowrap">
+    <span className="toggle"><input type="checkbox" aria-label={label} disabled={disabled} checked={!!value} onChange={e=>onChange(e.target.checked)}/><span className="toggle-slider"/></span>
+    {value?tx('Active'):tx('Inactive')}
+  </label>
+);
 
 function SkuEditor({section,base,draft,setDraft,data,skus,config}){
   const [search,setSearch]=useState('');
@@ -5456,6 +5461,7 @@ function SkuEditor({section,base,draft,setDraft,data,skus,config}){
       [tx('Name'),r=><>{textCell(r,'name',tx('Name'))}{skuIsFull(r.code)&&<SkuWarnings lines={skuUnknown(base,r.code)}/>}</>],
       [tx('Note'),r=>textCell(r,'note',tx('Note'))],
       [tx('Packaging'),r=><span className="nowrap">{r.packaging||'–'}</span>],
+      [tx('Status'),r=>skuIsFull(r.code)?<SkuActiveToggle value={r.active} disabled={readOnly} label={tx('{0} is active',r.code)} onChange={active=>update(skuRowKey(r),{active})}/>:<span className="muted">–</span>],
     ],
   }[section];
   // A code SKUs are made of can't be pulled from under them.

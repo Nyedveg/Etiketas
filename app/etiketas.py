@@ -20,7 +20,7 @@ import shippinglists
 import skulists
 import stories
 import wordfile
-from labelnames import Catalogue, LANG_ALIASES, label_entry, label_kind, norm_name, pack_base, parse_pack, take_date
+from labelnames import Catalogue, LANG_ALIASES, by_name, has_name, label_entry, label_kind, norm_name, pack_base, parse_pack, respelled, take_date
 from pdfpage import MM_PER_PT, page_image, pymupdf
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
@@ -144,7 +144,43 @@ def save_config(cfg):
     """Splits what _with_local joined, so one PC's choices never reach anyone else's."""
     save_json(LOCAL_FILE, {**load_local(), **{k: cfg[k] for k in FOLDER_SETTINGS if k in cfg}})
     # The rules come from the code with each read (config_rules), so a page sending them back can't store them.
-    save_json(CFG_FILE, {k: v for k, v in cfg.items() if k not in FOLDER_SETTINGS and k != "rules"})
+    shared = {k: v for k, v in cfg.items() if k not in FOLDER_SETTINGS and k != "rules"}
+    if "products" in shared:
+        shared["products"] = _stored_products(shared["products"])
+    save_json(CFG_FILE, shared)
+
+# ── Label products ─────────────────────────────────────────────────────────────
+# The label products are SKU Master's: the names of its active SKUs (skulists.label_products), as this PC last read
+# them. The config keeps each one's settings by name, matched however the name is written (norm_name), so a product
+# renamed on SKU Master keeps them. Settings of a product no longer there stay stored, for if it comes back.
+PRODUCT_SETTINGS = ("name", "category", "acidic", "enabled", "unit")
+
+def sku_products():
+    """skulists.label_products from the SKU lists as last read on this PC; [] until they have been read."""
+    try:
+        data = skulists.last_read(sharepoint_settings(), SKU_CACHE_FILE)
+    except sharepoint.SharePointError:
+        return []
+    return skulists.label_products(data["tables"].get("skus") or []) if data else []
+
+def _products(stored):
+    """The label products, each with its stored settings: the category its SKUs' codes give (the stored one where
+    they give more than one), the unit their packaging gives (the stored one where it gives none)."""
+    saved = {norm_name(p["name"]): p for p in stored}
+    products = []
+    for found in sku_products():
+        s = saved.get(norm_name(found["name"]), {})
+        category = s.get("category") if s.get("category") in found["categories"] else found["categories"][0]
+        unit = found["units"][0] if found["units"] else s.get("unit") or ("L" if category == "PAM" else "kg")
+        products.append({"name": found["name"], "category": category, "categories": found["categories"],
+                         "unitFixed": bool(found["units"]), "acidic": bool(s.get("acidic")), "enabled": s.get("enabled", True), "unit": unit})
+    return products
+
+def _stored_products(products):
+    """The products' settings as the config keeps them: these, then those stored for products not among them."""
+    mine = {norm_name(p["name"]): {k: p[k] for k in PRODUCT_SETTINGS if k in p} for p in products}
+    stored = (load_json(CFG_FILE, {}) or {}).get("products", [])
+    return list(mine.values()) + [p for p in stored if norm_name(p["name"]) not in mine]
 
 def append_history(entry):
     history = load_json(HISTORY_FILE, None)
@@ -1120,9 +1156,9 @@ def data_sheet_for_label(product, prod_cfg):
     product it shares (TerraFol has Periterra's). None if there is none, or its sheets disagree."""
     shipping = shipping_or_none() or {}
     sheets = shipping.get("tds") or []
-    found = [t for t in sheets if product in (t.get("labels") or [])]
+    found = [t for t in sheets if has_name(t.get("labels"), product)]
     if not found:
-        linked = {i for p in shipping.get("products") or [] if product in (p.get("links") or []) for i in p.get("tds") or []}
+        linked = {i for p in shipping.get("products") or [] if has_name(p.get("links"), product) for i in p.get("tds") or []}
         found = [t for t in sheets if t.get("id") in linked]
     # BioSplito has a powder's data sheet and a liquid's: the label product is one of them.
     powder = prod_cfg.get("unit") == "kg"
@@ -1211,17 +1247,17 @@ def create_label(product, languages, packaging_size, config, sku, label_template
     date_str   = f"{now.year}_{now.month:02d}"
     ext_of     = lambda tmpl: tmpl.get("extension", ".idml") if tmpl else ".idml"
 
-    prod_colors = load_json(COLORS_FILE, {}).get(product, [])
+    prod_colors = by_name(load_json(COLORS_FILE, {}) or {}, product, [])
     qr_path     = find_qr_for_product(product)
     logo_path   = find_logo_for_product(product)
     icon_lib    = {ic["id"]: ic for ic in load_json(ICONS_DIR / "icons.json", {}).get("icons", [])}
     trait_icons = [ICONS_DIR / icon_lib[i]["svg"]
-                   for i in get_icon_assignments(prods).get(product, [])
+                   for i in by_name(get_icon_assignments(prods), product, [])
                    if i in icon_lib and (ICONS_DIR / icon_lib[i]["svg"]).is_file()]
     # Pre-load translation data for each slot (None = skip)
     translations = [load_json(lf) if lf else None for lf in (lang_files or [])]
     apply_data_sheet(product, prod_cfg, lang_files or [], translations)
-    safety_record = (shipping_or_none() or {}).get("safety", {}).get(product)
+    safety_record = by_name((shipping_or_none() or {}).get("safety") or {}, product)
 
     def start_file(dest_path, src=None):
         try:
@@ -1905,15 +1941,15 @@ def update_progress():
 
 # ── Config merging ─────────────────────────────────────────────────────────────
 def load_config():
-    """The live config, completed with any languages and sizes new in the bundled default. Not written back:
-    saving does that. Products are left alone: the Editor decides those, and one removed there stays removed.
-    The one way the config is read, so the screens and label creation always see the same languages and sizes."""
+    """The live config, completed with any languages and sizes new in the bundled default, and with SKU Master's
+    products (_products). Not written back: saving does that. The one way the config is read, so the screens and
+    label creation always see the same products, languages and sizes."""
     cfg = load_json(CFG_FILE)
     default = load_json(DEFAULT_CFG_FILE, {})
     if not cfg:
         if CONFIG_DIR.parent.is_dir() and (cfg is not None or not CFG_FILE.exists()):   # first run -- but never because a read failed
             save_json(CFG_FILE, default)
-        return _with_local(default)
+        return _with_local({**default, "products": _products(default.get("products", []))})
     _upgrade_saved_config(cfg)
     have_langs = {l["code"]: l for l in cfg["languages"]}
     for lang in default.get("languages", []):
@@ -1928,6 +1964,7 @@ def load_config():
         for k, v in default.get(key, {}).items():
             if k not in cfg.get(key, {}):
                 cfg.setdefault(key, {})[k] = v
+    cfg["products"] = _products(cfg.get("products", []))
     return _with_local(cfg)
 
 # ── HTTP handler ───────────────────────────────────────────────────────────────
@@ -2163,15 +2200,18 @@ class Handler(BaseHTTPRequestHandler):
     def api_history(self):
         self.send_json({"history": load_json(HISTORY_FILE, [])})
 
+    # Colours and icons are kept by product name. They go to the page under the names the products have now, so
+    # saving them moves any kept under an older spelling (labelnames.respelled).
     def api_colors(self):
-        defaults = {p["name"]: ["#808080"] * 6 for p in load_config().get("products", [])}
-        self.send_json({"colors": {**defaults, **load_json(COLORS_FILE, {})}})
+        names = [p["name"] for p in load_config().get("products", [])]
+        self.send_json({"colors": {**{n: ["#808080"] * 6 for n in names}, **respelled(load_json(COLORS_FILE, {}) or {}, names)}})
 
     def api_icons(self):
         self.send_json(load_json(ICONS_DIR / "icons.json", {"icons": [], "products": []}))
 
     def api_icon_assignments(self):
-        self.send_json({"assignments": get_icon_assignments(load_config().get("products", []))})
+        products = load_config().get("products", [])
+        self.send_json({"assignments": respelled(get_icon_assignments(products), [p["name"] for p in products])})
 
     def api_assets_check(self):
         qr, logos = _qr_index(), _logo_index()
@@ -2333,7 +2373,8 @@ class Handler(BaseHTTPRequestHandler):
     @_ok_json
     def api_skus_add(self, body):
         settings = sharepoint_settings()
-        return {"sku": skulists.add_sku(settings, body.get("code"), (body.get("name") or "").strip(), body.get("packaging"))}
+        return {"sku": skulists.add_sku(settings, body.get("code"), (body.get("name") or "").strip(), body.get("packaging"),
+                                        active=body.get("active") is not False)}
 
     @_ok_json
     def api_skus_root(self, body):

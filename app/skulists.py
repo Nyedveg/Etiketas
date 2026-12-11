@@ -8,11 +8,17 @@ column. A saved code is never changed from here, the same as in the Power App: w
 change, but the code itself stays, since SKUs are made from it.
 
 Products and their versions are on the SKU list too, as entries of their own: M01 is a product, M0100 its first
-version. They aren't SKUs, so they aren't active; every SKU made here is."""
+version. They aren't SKUs, so they aren't active. A SKU is active or not as the person making it chooses, and that
+can be changed later (save).
+
+The app's label products are the names of the active SKUs (label_products)."""
 import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
+from labelnames import norm_name
 from sharepoint import Lists, SharePointError, Table, read_cached
+from sharepoint import last_read as sharepoint_last_read
 
 # Each list's columns by their SharePoint names: (column, key, kind), kinds as in sharepoint.KINDS.
 TABLES = {
@@ -23,6 +29,8 @@ TABLES = {
     "skus":      [("Title", "name", "trim"), ("SKU Code", "code", "trim"), ("Packaging", "packaging", "trim"), ("Note", "note", "trim"),
                   ("Active", "active", "bool")],
 }
+# The label product category a SKU code's first letter is for. The other letters (N, U) aren't label products.
+CATEGORIES = {"M": "MO", "P": "PAM", "T": "CE"}
 CODE_SHAPE = re.compile(r"^[A-Z0-9-]{1,20}$")
 ROOT_SHAPE = re.compile(r"^[A-Z]\d{2}(\d{2})?$")       # a product (M22) or a version (M0103)
 
@@ -67,6 +75,28 @@ def _packaging(t):
     pack = t.field("packaging")
     return {"choices": pack.get("choices") or [], "free": pack.get("type") != "Choice" or pack.get("fillIn")}
 
+def last_read(settings, cache_file):
+    """The lists as read() last read them on this PC, or None."""
+    return sharepoint_last_read(cache_file, _ids(settings))
+
+def label_products(rows):
+    """The label products SKU Master's active SKUs are named for: [{name, categories, units}], one for each name
+    however it is written (norm_name), spelled as most of its SKUs have it, with the categories its codes' letters
+    give and the units its packaging gives, most first. A name with "/" in it is two products, so it is none."""
+    found = {}
+    for r in rows:
+        category = CATEGORIES.get(r["code"][:1])
+        if not (r.get("active") and "-" in r["code"] and category and r["name"] and "/" not in r["name"]):
+            continue
+        p = found.setdefault(norm_name(r["name"]), {"names": Counter(), "categories": Counter(), "units": Counter()})
+        p["names"][r["name"]] += 1
+        p["categories"][category] += 1
+        unit = (r.get("packaging") or "").split()[-1:]
+        if unit and unit[0] in ("L", "kg"):
+            p["units"][unit[0]] += 1
+    return sorted(({"name": p["names"].most_common(1)[0][0], **{k: [x for x, _ in p[k].most_common()] for k in ("categories", "units")}}
+                   for p in found.values()), key=lambda p: p["name"].lower())
+
 def read(settings, cache_file):
     """Every list, as rows (see sharepoint.read_cached for when SharePoint can't be reached)."""
     def fetch():
@@ -79,8 +109,8 @@ def read(settings, cache_file):
         return {"names": names(settings), "tables": {t: rows for t, (rows, _) in found.items()}, "packaging": _packaging(found["skus"][1])}
     return read_cached(fetch, cache_file, _ids(settings))
 
-def add_sku(settings, code, name, packaging):
-    """One new SKU on the list, unless the list already has it as it is now."""
+def add_sku(settings, code, name, packaging, active=True):
+    """One new SKU on the list, active or not, unless the list already has it as it is now."""
     t = _table(Lists(settings), settings, "skus")
     code = _code(t, {"code": code})
     if code in _codes_now(t):
@@ -88,7 +118,7 @@ def add_sku(settings, code, name, packaging):
     pack = _packaging(t)
     if packaging and not pack["free"] and packaging not in pack["choices"]:
         raise SharePointError(f"{packaging} isn't one of the Packaging choices yet. Add it to the column's choices in SharePoint first.")
-    return _row(t, t.sp.add(t.id, t.values({"code": code, "name": name, "packaging": packaging or None, "active": True})))
+    return _row(t, t.sp.add(t.id, t.values({"code": code, "name": name, "packaging": packaging or None, "active": bool(active)})))
 
 def add_root(settings, code, name, note=""):
     """A new product (M22, made with its first version, M2200) or version of a product (M0103) on the SKU list. The page

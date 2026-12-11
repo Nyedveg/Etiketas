@@ -33,6 +33,32 @@ def norm_name(s: str) -> str:
     logo/QR files and catalogue entries ("Opti Oil" == "OptiOil")."""
     return re.sub(r'[^a-z0-9]', '', (s or '').lower())
 
+# Data kept by product name (colours, icons, safety data, data sheets) may have it written as it was before SKU
+# Master's spelling ("Lignum Plus" for "LignumPlus"): looked up through these, it is still found.
+def by_name(mapping: dict, name: str, default=None):
+    """mapping[name], or else the entry under the same name written another way."""
+    if name in mapping:
+        return mapping[name]
+    key = norm_name(name)
+    return next((v for k, v in mapping.items() if norm_name(k) == key), default)
+
+def has_name(names, name: str) -> bool:
+    key = norm_name(name)
+    return any(norm_name(n) == key for n in names or ())
+
+def respelled(mapping: dict, names) -> dict:
+    """mapping with each key written as in names, where it is one of them written another way; a key already
+    written so keeps its own entry."""
+    spelled = {norm_name(n): n for n in names}
+    out = {}
+    for k, v in mapping.items():
+        to = spelled.get(norm_name(k), k)
+        if to not in mapping or to == k:
+            out.setdefault(to, v)
+        else:
+            out[k] = v
+    return out
+
 # A pack as the app writes it: "250ml", "1L", "0,25kgx40". The unit is as written; count is how many go in a box,
 # None outside one. Every module reads pack sizes through parse_pack, so they all accept the same spellings.
 Pack = namedtuple("Pack", "amount unit count")

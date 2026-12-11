@@ -202,6 +202,14 @@ class Lists:
             raise SharePointError("Someone has changed it since it was loaded. Reload, then make the change again.")
         self._call("POST", f"{self._list(list_id)}/items({int(item_id)})/recycle()")
 
+def last_read(cache_file, ids):
+    """What read_cached last kept in cache_file from these same lists (ids), or None."""
+    try:
+        kept = json.loads(cache_file.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return kept["data"] if isinstance(kept, dict) and kept.get("ids") == ids and isinstance(kept.get("data"), dict) else None
+
 def read_cached(read, cache_file, ids):
     """read()'s answer, kept in cache_file. If SharePoint can't be reached or nobody is signed in, the last copy read
     on this PC from these same lists (ids), marked with why, so a page can show it but not change it."""
@@ -209,12 +217,9 @@ def read_cached(read, cache_file, ids):
     try:
         data = {**read(), "readAt": datetime.now().isoformat(timespec="seconds")}
     except (NotSignedIn, Offline) as e:
-        try:
-            kept = json.loads(cache_file.read_text(encoding="utf-8"))
-        except Exception:
-            kept = None
-        if kept and kept.get("ids") == ids and isinstance(kept.get("data"), dict):
-            return {**kept["data"], "offline": str(e), "signIn": isinstance(e, NotSignedIn)}
+        kept = last_read(cache_file, ids)
+        if kept is not None:
+            return {**kept, "offline": str(e), "signIn": isinstance(e, NotSignedIn)}
         raise
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache_file.write_text(json.dumps({"ids": ids, "data": data}, ensure_ascii=False), encoding="utf-8")

@@ -60,11 +60,11 @@
 /* -- Information page -------------------------------------------------------------- */
 @keyframes gradientReveal{from{clip-path:inset(0 100% 0 0 round var(--radius-sm))}to{clip-path:inset(0 0 0 0 round var(--radius-sm))}}
 @keyframes swatchIn{from{opacity:0;transform:scaleX(0);transform-origin:left}to{opacity:1;transform:scaleX(1)}}
-@keyframes zzDraw{to{stroke-dashoffset:0}}
+@keyframes zzGrow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 @keyframes zzJointIn{to{opacity:1;transform:scale(1)}}
 .info-gradient-bar{animation:gradientReveal .55s var(--ease) both}
 .info-swatch{animation:swatchIn .32s var(--ease) both}
-.zz-stick{stroke-dashoffset:1;animation:zzDraw .3s var(--ease) both}
+.zz-bar{transform-box:fill-box;transform-origin:0 50%;animation:zzGrow .3s var(--ease) both}
 .zz-joint{opacity:0;transform:scale(0);transform-box:fill-box;transform-origin:center;animation:zzJointIn .22s var(--ease) both}
 
 /* -- Label and box size reference (Shipment → Pallets & packaging) ---------------- */
@@ -268,6 +268,10 @@
 .sku-copy{padding:2px 6px}
 .sku-found-cell{display:inline-flex;align-items:center;gap:var(--space-1)}
 .sku-found-cell .sku-copy{padding:0 4px;height:20px}
+/* Find a SKU: a SKU Master entry's Active, a coloured check when it is, a faint one when it isn't */
+.sku-active-col{width:1%;text-align:center;white-space:nowrap}
+.sku-active{display:inline-flex;color:var(--text3);opacity:.3}
+.sku-active.on{color:var(--success);opacity:1}
 .sku-rows td{vertical-align:top}
 .sku-rows td:last-child{width:32px}
 .sku-rows .input{width:100%;box-sizing:border-box}
