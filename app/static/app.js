@@ -2951,8 +2951,9 @@ const StatCard=({label,value,unit,lead,sub})=>(
 // ── Shipment: the packing list ───────────────────────────────────────────────────────
 // Written the way the document has always been: a decimal comma and fixed decimals, whatever this PC's locale.
 const docNum=(n,min=2,max=min)=>numberFormat('lt-LT',min,max).format(n||0);
-const docKg=n=>`${docNum(n)} kg`;
-const docUnitKg=n=>`${docNum(n,3,4)} kg`;
+// Every weight has the same 4 decimals. Some empty packs weigh to a tenth of a gram, so at 4 each "count x weight"
+// is exactly the weight beside it, and the lines add up exactly to the totals.
+const docKg=n=>`${docNum(n,4)} kg`;
 const docCount=n=>docNum(n,0,3);
 const docPack=it=>`${docCount(it.packSize)} ${it.unit}`;
 const docContainers=it=>it.container?.kind==='bag'?'bags':it.packSize<5?'bottles':'canisters';
@@ -2965,6 +2966,10 @@ const docCustoms=p=>(p.customsCode||'').trim();
 const docDefaultName=p=>p.links?.length===1?p.links[0]:p.name;
 const docLineName=({l,it})=>(l.docName??docDefaultName(it.product)).trim();
 const docPalletName=pallet=>pallet.name==='EUR'?'Euro pallet':`${pallet.name} pallet`;
+const docPallets=(n,pallet)=>`${docCount(n)} ${pallet?docPalletName(pallet):'pallet'}${n===1?'':'s'}`;
+// A line's pallets and stretch film are its own (products aren't mixed on a pallet), so they count as its packaging.
+const DOC_PACKAGING='Product packaging (incl. pallets and film)';
+const docPackagingKg=c=>c.containerKg+c.boxKg+c.palletKg+c.strapKg;
 // A SKU starts with the product's code and its pack size, and the rest is typed: which market and brand it
 // is for is for the person shipping to say, so it is never picked for them. A product shipped under several
 // names can have a code per name, and then has none until the name on the document says which.
@@ -2979,7 +2984,7 @@ const docSku=r=>{
 // One section of the document: an order line, with the same figures the calculator shows for it.
 const docSection=(r,i)=>{
   const {l,it,c}=r;
-  const qty=docCount(l.qty),units=docCount(wholeUp(c.units)),boxes=docCount(wholeUp(c.boxes)),word=docContainers(it),packaging=c.containerKg+c.boxKg;
+  const qty=docCount(l.qty),units=docCount(wholeUp(c.units)),boxes=docCount(wholeUp(c.boxes)),pallets=wholeUp(c.pallets),word=docContainers(it);
   return {
     title:`${i+1}.  ${docLineName(r)} ${docPack(it)}`,
     meta:[`SKU: ${docSku(r)||'–'}`,`HS: ${docCustoms(it.product)||'–'}`,`Origin: ${docOrigin(it.product.origin)||'–'}`].join('    |    '),
@@ -2988,11 +2993,14 @@ const docSection=(r,i)=>{
       ['Packaging size',docPack(it),''],
       [`Quantity ${word}`,units,''],
       ...(it.box?[['Carton boxes',`${boxes} (${docCount(it.unitsPerBox)} units / carton)`,'']]:[]),
+      ['Pallets',docPallets(pallets,it.pallet),''],
       ['Net product weight',it.unit==='L'?`${docNum(it.density,2,3)} kg/L x ${qty} L`:`${qty} kg`,docKg(c.productKg)],
-      [`Empty ${word}`,`${units} x ${docUnitKg(it.containerWeight)}`,docKg(c.containerKg)],
-      ...(it.box?[['Empty carton boxes',`${boxes} x ${docUnitKg(it.boxWeight)}`,docKg(c.boxKg)]]:[]),
-      ['Total product packaging','',docKg(packaging)],
-      ['Gross weight (without pallet)','',docKg(c.productKg+packaging)],
+      [`Empty ${word}`,`${units} x ${docKg(it.containerWeight)}`,docKg(c.containerKg)],
+      ...(it.box?[['Empty carton boxes',`${boxes} x ${docKg(it.boxWeight)}`,docKg(c.boxKg)]]:[]),
+      ['Empty pallets',`${docCount(pallets)} x ${docKg(it.palletWeight)}`,docKg(c.palletKg)],
+      ['Packing stretch film',`${docCount(pallets)} x ${docKg(it.strapWeight)}`,docKg(c.strapKg)],
+      [DOC_PACKAGING,'',docKg(docPackagingKg(c))],
+      ['Gross weight (incl. pallets)','',docKg(c.totalKg)],
     ],
   };
 };
@@ -3003,22 +3011,19 @@ const packingListDoc=({customer,transport},rows)=>{
   const amount=unit=>rows.filter(r=>r.it.unit===unit).reduce((n,r)=>n+(r.l.qty||0),0);
   const amounts=['L','kg'].filter(u=>amount(u)>0).map(u=>`${docCount(amount(u))} ${u}`).join(' + ');
   const cartons=whole('boxes');
-  const palletRows=[...new Set(rows.map(r=>r.it.pallet))].map(pallet=>{
-    const n=whole('pallets',rows.filter(r=>r.it.pallet===pallet));
-    return [docPalletName(pallet),`${docCount(n)} x ${docKg(pallet.weight)}`,docKg(n*pallet.weight)];
-  });
-  const straps=[...new Set(rows.map(r=>r.it.strapWeight))].sort((a,b)=>b-a)
-    .map(w=>`${docCount(whole('pallets',rows.filter(r=>r.it.strapWeight===w)))} x ${docKg(w)}`).join(' + ');
   const pallets=whole('pallets');
+  // The pallet types are named on the lines; the total only says how many of each there are when they differ.
+  const types=[...new Set(rows.map(r=>r.it.pallet))];
+  const byType=types.map(pallet=>docPallets(whole('pallets',rows.filter(r=>r.it.pallet===pallet)),pallet));
   return {
     customer:customer.trim(),transport,
     sections:rows.map(docSection),
     totals:[
       ['Net product weight',amounts,docKg(sum('productKg'))],
-      ['Product packaging',`${docCount(whole('units'))} units`+(cartons>0?` / ${docCount(cartons)} cartons`:''),docKg(sum('containerKg')+sum('boxKg'))],
-      ...palletRows,
-      ['Packing stretch film',straps,docKg(sum('strapKg'))],
-      ['TOTAL GROSS WEIGHT',`${docCount(pallets)} ${pallets===1?'pallet':'pallets'}`,docKg(sum('totalKg'))],
+      [DOC_PACKAGING,`${docCount(whole('units'))} units`+(cartons>0?` / ${docCount(cartons)} cartons`:'')+` / ${docPallets(pallets)}`,
+        docKg(rows.reduce((n,r)=>n+docPackagingKg(r.c),0))],
+      ['TOTAL GROSS WEIGHT','',docKg(sum('totalKg'))],
+      ['Total number of pallets',types.length>1?`${docCount(pallets)} (${byType.join(' + ')})`:byType[0],''],
     ],
   };
 };
