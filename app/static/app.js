@@ -2951,9 +2951,17 @@ const StatCard=({label,value,unit,lead,sub})=>(
 // ── Shipment: the packing list ───────────────────────────────────────────────────────
 // Written the way the document has always been: a decimal comma and fixed decimals, whatever this PC's locale.
 const docNum=(n,min=2,max=min)=>numberFormat('lt-LT',min,max).format(n||0);
-// Every weight has the same 4 decimals. Some empty packs weigh to a tenth of a gram, so at 4 each "count x weight"
-// is exactly the weight beside it, and the lines add up exactly to the totals.
-const docKg=n=>`${docNum(n,4)} kg`;
+// Weights have 3 decimals. Each one is rounded up to the gram first (some empty packs weigh to a tenth of a gram),
+// and the document works its line weights and totals out from those, so "count x weight" is exactly the weight
+// beside it and the lines add up exactly to the totals. That puts it a few grams above the calculator at most.
+const docKg=n=>`${docNum(n,3)} kg`;
+const kgUp=n=>Math.ceil(Math.round((n||0)*1e6)/1e3)/1e3;   // the inner round drops float noise (0.0125*1000)
+// A line's weights as the document gives them, from the rounded-up pack weights.
+const docWeights=({it,c})=>{
+  const w={productKg:kgUp(c.productKg),containerKg:wholeUp(c.units)*kgUp(it.containerWeight),boxKg:wholeUp(c.boxes)*kgUp(it.boxWeight),
+           palletKg:wholeUp(c.pallets)*kgUp(it.palletWeight),strapKg:wholeUp(c.pallets)*kgUp(it.strapWeight)};
+  return {...w,totalKg:w.productKg+w.containerKg+w.boxKg+w.palletKg+w.strapKg};
+};
 const docCount=n=>docNum(n,0,3);
 const docPack=it=>`${docCount(it.packSize)} ${it.unit}`;
 const docContainers=it=>it.container?.kind==='bag'?'bags':it.packSize<5?'bottles':'canisters';
@@ -2981,9 +2989,9 @@ const docSku=r=>{
   return sku===docSkuStart(r)?'':sku;
 };
 
-// One section of the document: an order line, with the same figures the calculator shows for it.
+// One section of the document: an order line, with the calculator's counts and its weights from the rounded-up pack weights.
 const docSection=(r,i)=>{
-  const {l,it,c}=r;
+  const {l,it,c}=r,w=docWeights(r);
   const qty=docCount(l.qty),units=docCount(wholeUp(c.units)),boxes=docCount(wholeUp(c.boxes)),pallets=wholeUp(c.pallets),word=docContainers(it);
   return {
     title:`${i+1}.  ${docLineName(r)} ${docPack(it)}`,
@@ -2994,19 +3002,20 @@ const docSection=(r,i)=>{
       [`Quantity ${word}`,units,''],
       ...(it.box?[['Carton boxes',`${boxes} (${docCount(it.unitsPerBox)} units / carton)`,'']]:[]),
       ['Pallets',docPallets(pallets,it.pallet),''],
-      ['Net product weight',it.unit==='L'?`${docNum(it.density,2,3)} kg/L x ${qty} L`:`${qty} kg`,docKg(c.productKg)],
-      [`Empty ${word}`,`${units} x ${docKg(it.containerWeight)}`,docKg(c.containerKg)],
-      ...(it.box?[['Empty carton boxes',`${boxes} x ${docKg(it.boxWeight)}`,docKg(c.boxKg)]]:[]),
-      ['Empty pallets',`${docCount(pallets)} x ${docKg(it.palletWeight)}`,docKg(c.palletKg)],
-      ['Packing stretch film',`${docCount(pallets)} x ${docKg(it.strapWeight)}`,docKg(c.strapKg)],
-      [DOC_PACKAGING,'',docKg(docPackagingKg(c))],
-      ['Gross weight (incl. pallets)','',docKg(c.totalKg)],
+      ['Net product weight',it.unit==='L'?`${docNum(it.density,2,3)} kg/L x ${qty} L`:`${qty} kg`,docKg(w.productKg)],
+      [`Empty ${word}`,`${units} x ${docKg(kgUp(it.containerWeight))}`,docKg(w.containerKg)],
+      ...(it.box?[['Empty carton boxes',`${boxes} x ${docKg(kgUp(it.boxWeight))}`,docKg(w.boxKg)]]:[]),
+      ['Empty pallets',`${docCount(pallets)} x ${docKg(kgUp(it.palletWeight))}`,docKg(w.palletKg)],
+      ['Packing stretch film',`${docCount(pallets)} x ${docKg(kgUp(it.strapWeight))}`,docKg(w.strapKg)],
+      [DOC_PACKAGING,'',docKg(docPackagingKg(w))],
+      ['Gross weight (incl. pallets)','',docKg(w.totalKg)],
     ],
   };
 };
-// What the server lays out. Totals come from the same rounding as the calculator's, so the two always agree.
+// What the server lays out. Weight totals add up the lines' document weights; counts are the calculator's.
 const packingListDoc=({customer,transport},rows)=>{
-  const sum=key=>rows.reduce((n,r)=>n+r.c[key],0);
+  const weights=rows.map(docWeights);
+  const sum=key=>weights.reduce((n,w)=>n+w[key],0);
   const whole=(key,list=rows)=>list.reduce((n,r)=>n+wholeUp(r.c[key]),0);
   const amount=unit=>rows.filter(r=>r.it.unit===unit).reduce((n,r)=>n+(r.l.qty||0),0);
   const amounts=['L','kg'].filter(u=>amount(u)>0).map(u=>`${docCount(amount(u))} ${u}`).join(' + ');
@@ -3021,7 +3030,7 @@ const packingListDoc=({customer,transport},rows)=>{
     totals:[
       ['Net product weight',amounts,docKg(sum('productKg'))],
       [DOC_PACKAGING,`${docCount(whole('units'))} units`+(cartons>0?` / ${docCount(cartons)} cartons`:'')+` / ${docPallets(pallets)}`,
-        docKg(rows.reduce((n,r)=>n+docPackagingKg(r.c),0))],
+        docKg(weights.reduce((n,w)=>n+docPackagingKg(w),0))],
       ['TOTAL GROSS WEIGHT','',docKg(sum('totalKg'))],
       ['Total number of pallets',types.length>1?`${docCount(pallets)} (${byType.join(' + ')})`:byType[0],''],
     ],
